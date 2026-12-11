@@ -11,6 +11,7 @@ Status: 生效中（用户确认 2026-12）
 ## 规则
 
 - **不改 `core/`**。需要的行为在 app 层做；确有必要改时，先记录原因，便于将来和上游同步。
+- **随 core 一起 vendor 的外部资源**：`core/src/localization.rs` 用 `include_str!` 读取仓库根的 `locales/{en,zh-CN}/{notifications.json,composeTemplates.json}`。少了这四个文件，`mailx-core` 无法编译（"couldn't read core\src\../../locales/..."）。
 - **不接 AI**：app 不得调用 `ai` / `assistant` / `translate` / `tools` 相关 API，不提供 AI 入口、AI 设置页、翻译按钮、MCP。
 - 用了上游代码就要保留归属：`LICENSE`（Apache-2.0）、`NOTICE` 里写明来自 MailX 与 cpui。
 

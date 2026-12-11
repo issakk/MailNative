@@ -126,17 +126,15 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                                         .items_center()
                                         .gap(8)
                                         .children(|ui| {
-                                            let name = ui.text(sender).truncate();
-                                            if unread {
-                                                name.font_semibold();
-                                            }
+                                            ui.text(sender)
+                                                .when(unread, |text| text.font_semibold())
+                                                .truncate();
                                             ui.spacer();
                                             ui.text(when).text_sm().muted();
                                         });
-                                    let subject_text = ui.text(subject).truncate();
-                                    if unread {
-                                        subject_text.font_semibold();
-                                    }
+                                    ui.text(subject)
+                                        .when(unread, |text| text.font_semibold())
+                                        .truncate();
                                     ui.text(preview).text_sm().muted().line_clamp(1);
                                 });
                             });
