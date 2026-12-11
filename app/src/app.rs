@@ -8,11 +8,11 @@ use cpui::{App as CpuiApp, Ui};
 use mailx_core::{
     Account, AccountConfigInput, AccountProfileInput, AccountSyncState, AddAttachmentRequest,
     ArchiveScope, AuthenticationInput, BodyState, Caller, ConnectionConfig, ConnectionInput,
-    CreateAccountRequest, CreateDraftFromRequest, CreateDraftRequest, Draft, DraftKind, DraftSummary,
-    EmailDetail, EmailListQuery, EmailSummary, Folder, FolderRole, LocalFolderSourcePolicy,
-    MailConnection, MailxCore, MessageFlag, PasswordAuthenticationInput, PreviewState,
-    QueueSendRequest, RemoveAccountRequest, RemoveAttachmentRequest, RouteInput, SecretUpdate,
-    TlsMode, UpdateConnectionRequest, UpdateDraftRequest, UpdateProfileRequest,
+    ContactSuggestion, CreateAccountRequest, CreateDraftFromRequest, CreateDraftRequest, Draft,
+    DraftKind, DraftSummary, EmailDetail, EmailListQuery, EmailSummary, Folder, FolderRole,
+    LocalFolderSourcePolicy, MailConnection, MailxCore, MessageFlag, PasswordAuthenticationInput,
+    PreviewState, QueueSendRequest, RemoveAccountRequest, RemoveAttachmentRequest, RouteInput,
+    SecretUpdate, TlsMode, UpdateConnectionRequest, UpdateDraftRequest, UpdateProfileRequest,
 };
 
 use crate::host::Host;
@@ -31,6 +31,9 @@ const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How long the composer waits after the last keystroke before saving.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1200);
+
+/// How long a queued message can still be taken back before it is sent.
+const UNDO_SEND_SECONDS: u32 = 5;
 
 #[derive(Default)]
 pub struct App {
@@ -57,6 +60,18 @@ pub struct App {
     pub status: Option<Status>,
     /// A deletion the user can still take back.
     pub undo_delete: Option<String>,
+    /// A move the user can still take back.
+    pub undo_move: Option<String>,
+    /// A queued message that can still be cancelled, with the moment it was queued.
+    pub pending_send: Option<(String, Instant)>,
+    /// The unread count of the last frame, so new mail can ask for attention.
+    pub last_unread: u32,
+    /// Address suggestions for the composer's recipient field.
+    pub suggestions: Vec<ContactSuggestion>,
+    /// The text the current suggestions were asked for.
+    pub suggest_for: String,
+    /// Emptying the trash asks for a second press.
+    pub empty_trash_confirm: bool,
     pub last_refresh: Option<Instant>,
     /// Results of background work, drained at the start of every frame.
     pub notices: Arc<Mutex<Vec<Notice>>>,
@@ -521,6 +536,75 @@ impl App {
         }
     }
 
+    /// Moves a message into another folder of its account.
+    pub fn move_email(&mut self, email_id: &str, folder_id: &str) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.move_emails(&[email_id.to_string()], folder_id, false) {
+            Ok(moved) => {
+                self.undo_move = if moved.undoable {
+                    Some(moved.batch_id)
+                } else {
+                    None
+                };
+                self.set_status("已移动");
+                self.after_row_change(email_id);
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    pub fn undo_last_move(&mut self) {
+        let Some(batch_id) = self.undo_move.take() else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.undo_move(&batch_id) {
+            Ok(()) => {
+                self.set_status("已撤销移动");
+                self.reload_rows();
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    /// Deletes everything in the trash for good. The caller confirms first.
+    pub fn empty_trash(&mut self) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        let query = EmailListQuery {
+            account_ids: self.account_filter.clone().map(|id| vec![id]),
+            folder_role: Some(FolderRole::Trash),
+            limit: Some(500),
+            ..EmailListQuery::default()
+        };
+        let ids: Vec<String> = match core.select_emails(&query) {
+            Ok(selection) => selection.items.into_iter().map(|item| item.id).collect(),
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        if ids.is_empty() {
+            self.set_status("废纸篓已经是空的");
+            return;
+        }
+        match core.delete_emails(&ids, true) {
+            Ok(_) => {
+                self.set_status(format!("已永久删除 {} 封邮件", ids.len()));
+                self.detail = None;
+                self.detail_id = None;
+                self.reload_folders();
+                self.reload_rows();
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     fn after_row_change(&mut self, email_id: &str) {
         if self.detail_id.as_deref() == Some(email_id) {
             self.detail = None;
@@ -720,6 +804,14 @@ impl App {
 
     /// Saves the draft once the user stops typing.
     pub fn tick_autosave(&mut self, ui: &mut Ui<'_>) {
+        // A queued message can only be taken back while the engine holds it.
+        let expired = matches!(
+            &self.pending_send,
+            Some((_, at)) if at.elapsed() > Duration::from_secs(u64::from(UNDO_SEND_SECONDS))
+        );
+        if expired {
+            self.pending_send = None;
+        }
         let Some(form) = self.compose.as_ref() else {
             return;
         };
@@ -732,6 +824,49 @@ impl App {
             return;
         }
         self.save_compose_draft();
+    }
+
+    /// Asks the engine for address suggestions for the recipient field.
+    pub fn tick_suggestions(&mut self) {
+        let Some((to, account_id)) = self
+            .compose
+            .as_ref()
+            .map(|form| (form.to.clone(), form.account_id.clone()))
+        else {
+            if !self.suggestions.is_empty() {
+                self.suggestions.clear();
+                self.suggest_for.clear();
+            }
+            return;
+        };
+        let token = last_address_token(&to);
+        if token == self.suggest_for {
+            return;
+        }
+        self.suggest_for = token.clone();
+        if token.chars().count() < 2 {
+            self.suggestions.clear();
+            return;
+        }
+        let Some(core) = self.core() else {
+            return;
+        };
+        let account_ids: Vec<String> = if account_id.is_empty() {
+            self.accounts
+                .iter()
+                .map(|account| account.id.clone())
+                .collect()
+        } else {
+            vec![account_id]
+        };
+        if account_ids.is_empty() {
+            self.suggestions.clear();
+            return;
+        }
+        match core.suggest_contacts_scoped(&token, Some(6), &account_ids) {
+            Ok(list) => self.suggestions = list,
+            Err(_) => self.suggestions.clear(),
+        }
     }
 
     /// Saves and queues the composer's content for sending.
@@ -763,17 +898,36 @@ impl App {
                 client_mutation_id: util::new_id(),
                 scheduled_at: None,
             },
-            0,
+            UNDO_SEND_SECONDS,
         );
         match queued {
-            Ok(_) => {
+            Ok(item) => {
+                self.pending_send = Some((item.id, Instant::now()));
                 self.compose = None;
                 self.last_edit = None;
-                self.set_status("已加入发送队列");
+                self.set_status(format!("已加入发送队列，{UNDO_SEND_SECONDS} 秒内可以撤销"));
                 self.reload_drafts();
                 self.reload_rows();
             }
             Err(error) => self.set_compose_error(error.message),
+        }
+    }
+
+    /// Takes the last queued message back while the engine still holds it.
+    pub fn undo_last_send(&mut self) {
+        let Some((item_id, _)) = self.pending_send.take() else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.outbox_cancel(&item_id) {
+            Ok(_) => {
+                self.set_status("已撤销发送");
+                self.reload_drafts();
+                self.reload_rows();
+            }
+            Err(error) => self.set_error(error),
         }
     }
 
@@ -1170,7 +1324,31 @@ impl CpuiApp for App {
         }
         self.reload_when_dirty(ui);
         self.tick_autosave(ui);
+        self.tick_suggestions();
+        self.show_unread(ui);
         crate::ui::render(self, ui);
+    }
+}
+
+impl App {
+    /// The taskbar or Dock badge, and a request for attention when mail
+    /// arrives while the window is not focused.
+    fn show_unread(&mut self, ui: &mut Ui<'_>) {
+        let unread: u32 = self
+            .folders
+            .iter()
+            .filter(|folder| folder.role == FolderRole::Inbox)
+            .map(|folder| folder.unread_count)
+            .sum();
+        if unread > 0 {
+            ui.set_badge(unread);
+        } else {
+            ui.clear_badge();
+        }
+        if unread > self.last_unread {
+            ui.request_attention(cpui::Attention::Informational);
+        }
+        self.last_unread = unread;
     }
 }
 
@@ -1190,4 +1368,15 @@ fn tls_for(port: u16, starttls: bool) -> TlsMode {
         _ if starttls => TlsMode::StartTls,
         _ => TlsMode::Implicit,
     }
+}
+
+/// What the user is typing into the recipient field: the part after the last
+/// separator.
+fn last_address_token(field: &str) -> String {
+    field
+        .rsplit([',', ';', '，', '；'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }

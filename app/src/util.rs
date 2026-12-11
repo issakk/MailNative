@@ -128,3 +128,33 @@ pub fn format_size(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
+
+/// Opens `url` in the user's browser. `www.` addresses are opened over https.
+pub fn open_external(url: &str) {
+    let target = if url.starts_with("www.") {
+        format!("https://{url}")
+    } else {
+        url.to_string()
+    };
+    spawn_opener(&target);
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_opener(target: &str) {
+    // `rundll32` hands the address to the default browser without going
+    // through a command shell, so `&` in the address stays part of it.
+    let _ = std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(target)
+        .spawn();
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_opener(target: &str) {
+    let _ = std::process::Command::new("open").arg(target).spawn();
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn spawn_opener(target: &str) {
+    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+}

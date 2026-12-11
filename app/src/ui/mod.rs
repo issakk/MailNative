@@ -11,6 +11,7 @@ use cpui::{IconName, Ui};
 use crate::app::App;
 
 const PERMANENT_DELETE: &str = "mailnative-permanent-delete";
+const EMPTY_TRASH: &str = "mailnative-empty-trash";
 
 pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     ui.row().fill().children(|ui| {
@@ -21,6 +22,31 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     dialogs::render_account(app, ui);
     dialogs::render_compose(app, ui);
     confirm_permanent_delete(app, ui);
+    confirm_empty_trash(app, ui);
+}
+
+/// Emptying the trash deletes everything in it for good.
+fn confirm_empty_trash(app: &mut App, ui: &mut Ui<'_>) {
+    if !app.empty_trash_confirm {
+        return;
+    }
+    if !ui.is_dialog_open(EMPTY_TRASH) {
+        ui.open_dialog(EMPTY_TRASH);
+    }
+    let confirmed = ui
+        .alert_dialog(EMPTY_TRASH, "清空废纸篓？")
+        .description("废纸篓里的邮件会从服务器上永久删除，无法撤销。")
+        .confirm("清空")
+        .danger()
+        .confirmed();
+    if confirmed {
+        app.empty_trash_confirm = false;
+        app.empty_trash();
+        return;
+    }
+    if !ui.is_dialog_open(EMPTY_TRASH) {
+        app.empty_trash_confirm = false;
+    }
 }
 
 /// Deleting inside the trash deletes for good, so it asks first.

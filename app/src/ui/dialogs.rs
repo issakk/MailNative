@@ -172,6 +172,26 @@ pub fn render_account(app: &mut App, ui: &mut Ui<'_>) {
     }
 }
 
+/// Replaces the address being typed with the chosen one.
+fn apply_suggestion(field: &str, address: &str, name: Option<&str>) -> String {
+    let label = match name.map(str::trim) {
+        Some(name) if !name.is_empty() => format!("{name} <{address}>"),
+        _ => address.to_string(),
+    };
+    match field.rfind([',', ';', '，', '；']) {
+        Some(index) => {
+            // The separator may be a multi-byte character: keep all of it.
+            let width = field[index..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(1);
+            format!("{} {label}, ", &field[..index + width])
+        }
+        None => format!("{label}, "),
+    }
+}
+
 pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
     let Some(form) = app.compose.clone() else {
         return;
@@ -191,6 +211,7 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
     let mut remove: Option<String> = None;
 
     let t = ui.theme();
+    let suggestions = app.suggestions.clone();
     let account_name = app
         .accounts
         .iter()
@@ -235,6 +256,31 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
             ui.text_input(&mut form.to)
                 .w_fill()
                 .placeholder("收件人，多个地址用逗号分隔");
+            if !suggestions.is_empty() {
+                let mut picked: Option<usize> = None;
+                ui.flow().w_fill().gap(4).children(|ui| {
+                    for (index, suggestion) in suggestions.iter().enumerate() {
+                        let label = match suggestion.name.as_deref().map(str::trim) {
+                            Some(name) if !name.is_empty() => {
+                                format!("{name} <{}>", suggestion.address)
+                            }
+                            _ => suggestion.address.clone(),
+                        };
+                        if ui.button(label).small().outline().clicked() {
+                            picked = Some(index);
+                        }
+                    }
+                });
+                if let Some(index) = picked
+                    && let Some(suggestion) = suggestions.get(index)
+                {
+                    form.to = apply_suggestion(
+                        &form.to,
+                        &suggestion.address,
+                        suggestion.name.as_deref(),
+                    );
+                }
+            }
             ui.text_input(&mut form.cc)
                 .w_fill()
                 .placeholder("抄送（可选）");

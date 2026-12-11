@@ -39,6 +39,8 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
 
     let mut action: Option<Action> = None;
     let mut save: Option<(String, PathBuf)> = None;
+    let mut move_to: Option<String> = None;
+    let mut open_url: Option<String> = None;
     let summary = &detail.summary;
     let email_id = summary.id.clone();
     let starred = summary.is_starred;
@@ -72,6 +74,16 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
         .map(|body| body.remote_images_blocked)
         .unwrap_or(0);
     let truncated = detail.body.as_ref().map(|body| body.truncated).unwrap_or(false);
+    let move_targets: Vec<(String, String)> = app
+        .folders
+        .iter()
+        .filter(|folder| {
+            folder.account_id == summary.account_id
+                && folder.selectable
+                && folder.id != summary.folder_id
+        })
+        .map(|folder| (folder.id.clone(), folder.name.clone()))
+        .collect();
 
     ui.column()
         .w_fill()
@@ -115,6 +127,22 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                     } else if ui.button("归档").ghost().small().clicked() {
                         action = Some(Action::Archive);
                     }
+                    let trigger = ui
+                        .button("移动")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Folder)
+                        .response();
+                    ui.dropdown_menu(&trigger).children(|ui| {
+                        if move_targets.is_empty() {
+                            ui.menu_item("没有其他文件夹");
+                        }
+                        for (folder_id, name) in &move_targets {
+                            if ui.menu_item(name.clone()).clicked() {
+                                move_to = Some(folder_id.clone());
+                            }
+                        }
+                    });
                     if ui
                         .button("删除")
                         .ghost()
@@ -158,7 +186,21 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                     ui.text(hint).muted();
                 } else {
                     for paragraph in &paragraphs {
-                        ui.text(paragraph.clone()).selectable();
+                        let clicked = ui
+                            .rich_text(|runs| {
+                                for (is_link, piece) in split_links(paragraph) {
+                                    if is_link {
+                                        runs.link(piece.clone(), piece);
+                                    } else {
+                                        runs.text(piece);
+                                    }
+                                }
+                            })
+                            .selectable()
+                            .clicked_key();
+                        if let Some(url) = clicked {
+                            open_url = Some(url);
+                        }
                     }
                 }
 
@@ -222,6 +264,65 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     if let Some((attachment_id, path)) = save {
         app.save_attachment(email_id, attachment_id, path);
     }
+    if let Some(folder_id) = move_to {
+        app.move_email(&id, &folder_id);
+    }
+    if let Some(url) = open_url {
+        util::open_external(&url);
+    }
+}
+
+/// Splits a paragraph into text and addresses, so links can be clicked.
+fn split_links(text: &str) -> Vec<(bool, String)> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while let Some((start, end)) = find_url(rest) {
+        if start > 0 {
+            pieces.push((false, rest[..start].to_string()));
+        }
+        pieces.push((true, rest[start..end].to_string()));
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        pieces.push((false, rest.to_string()));
+    }
+    pieces
+}
+
+/// The next `http://`, `https://` or `www.` address, without the sentence
+/// punctuation that follows it.
+fn find_url(text: &str) -> Option<(usize, usize)> {
+    let lower = text.to_ascii_lowercase();
+    let mut start = None;
+    for prefix in ["https://", "http://", "www."] {
+        if let Some(index) = lower.find(prefix)
+            && start.is_none_or(|current| index < current)
+        {
+            start = Some(index);
+        }
+    }
+    let start = start?;
+    let tail = &text[start..];
+    let end = tail
+        .find(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"')
+        .unwrap_or(tail.len());
+    let mut url = &tail[..end];
+    loop {
+        let Some(last) = url.chars().last() else {
+            break;
+        };
+        if !matches!(
+            last,
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '。' | '，' | '；' | '）'
+        ) {
+            break;
+        }
+        url = &url[..url.len() - last.len_utf8()];
+    }
+    if url.len() <= 4 {
+        return None;
+    }
+    Some((start, start + url.len()))
 }
 
 fn join(addresses: &[mailx_core::MailAddress]) -> String {

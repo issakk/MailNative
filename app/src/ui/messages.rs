@@ -13,7 +13,10 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let drafts = app.drafts.clone();
     let selected = app.detail_id.clone();
     let status = app.status.clone();
-    let can_undo = app.undo_delete.is_some();
+    let can_undo_delete = app.undo_delete.is_some();
+    let can_undo_move = app.undo_move.is_some();
+    let can_undo_send = app.pending_send.is_some();
+    let trash_view = app.nav.is_trash();
     let empty = app.is_empty();
 
     let mut open: Option<String> = None;
@@ -53,6 +56,16 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                     }
                     if submitted {
                         app.apply_search();
+                    }
+                    if trash_view
+                        && ui
+                            .button("清空废纸篓")
+                            .danger()
+                            .small()
+                            .icon(IconName::Trash)
+                            .clicked()
+                    {
+                        app.empty_trash_confirm = true;
                     }
                     if ui
                         .button("写信")
@@ -248,7 +261,13 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                         ui.text(status.text).text_sm().text_color(color).truncate();
                     }
                     ui.spacer();
-                    if can_undo && ui.button("撤销删除").small().outline().clicked() {
+                    if can_undo_send && ui.button("撤销发送").small().outline().clicked() {
+                        app.undo_last_send();
+                    }
+                    if can_undo_move && ui.button("撤销移动").small().outline().clicked() {
+                        app.undo_last_move();
+                    }
+                    if can_undo_delete && ui.button("撤销删除").small().outline().clicked() {
                         app.undo_last_delete();
                     }
                 });
