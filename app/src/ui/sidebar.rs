@@ -1,0 +1,105 @@
+//! Accounts, built-in views and server folders.
+
+use cpui::{IconName, Ui};
+use mailx_core::FolderRole;
+
+use crate::app::App;
+use crate::model::{AddAccountForm, Nav, View};
+
+pub fn render(app: &mut App, ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    let mut nav = app.nav.clone();
+    let mut picked_account: Option<Option<String>> = None;
+    let mut start_add = false;
+
+    ui.column()
+        .w(240)
+        .h_fill()
+        .bg(t.muted)
+        .p(8)
+        .gap(2)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(8)
+                .px(6)
+                .py(6)
+                .children(|ui| {
+                    ui.icon(IconName::Mail).text_color(t.accent);
+                    ui.text("MailNative").font_semibold();
+                });
+
+            let mut options: Vec<(Option<String>, String)> = Vec::new();
+            options.push((None, "全部账号".to_string()));
+            for account in &app.accounts {
+                options.push((Some(account.id.clone()), account.display_name.clone()));
+            }
+            let mut current = app.account_filter.clone();
+            ui.select(&mut current, &options).small().w_fill();
+            if current != app.account_filter {
+                picked_account = Some(current);
+            }
+
+            ui.separator();
+            ui.sidebar_label("文件夹");
+            for view in View::ALL {
+                let item = ui
+                    .sidebar_item(&mut nav, Nav::View(view), view.label())
+                    .icon(view.icon());
+                let unread = app.unread_for(view);
+                if unread > 0 {
+                    item.badge(unread);
+                }
+            }
+
+            let custom: Vec<(String, String, u32)> = app
+                .folders
+                .iter()
+                .filter(|folder| folder.role == FolderRole::Other && folder.selectable)
+                .map(|folder| (folder.id.clone(), folder.name.clone(), folder.unread_count))
+                .collect();
+            if !custom.is_empty() {
+                ui.separator();
+                ui.sidebar_label("其他文件夹");
+                for (id, name, unread) in custom {
+                    let item = ui
+                        .sidebar_item(&mut nav, Nav::Folder(id), name)
+                        .icon(IconName::Folder);
+                    if unread > 0 {
+                        item.badge(unread);
+                    }
+                }
+            }
+
+            ui.spacer();
+            ui.separator();
+            if let Some(label) = app.synced_label() {
+                ui.text(format!("上次同步 {label}")).text_sm().muted();
+            }
+            if ui
+                .button("添加账号")
+                .outline()
+                .small()
+                .w_fill()
+                .icon(IconName::Plus)
+                .clicked()
+            {
+                start_add = true;
+            }
+        });
+
+    if let Some(account) = picked_account {
+        app.account_filter = account;
+        app.detail = None;
+        app.detail_id = None;
+        app.reload_all();
+    }
+    if nav != app.nav {
+        app.go(nav);
+    }
+    if start_add {
+        app.add = Some(AddAccountForm::default());
+        app.open_add = true;
+    }
+}

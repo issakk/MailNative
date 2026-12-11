@@ -1,0 +1,16 @@
+MailNative
+
+Copyright 2026 MailNative contributors.
+
+This product includes software developed by GuqierMcl and the MailX project
+(https://github.com/GuqierMcl/MailX, https://mailxapp.com). The `core/`
+directory is that project's mail engine, vendored unmodified under the Apache
+License 2.0. The MailX name, logos and brand assets are not included and are
+not licensed under the Apache License 2.0; see that project's TRADEMARKS.md.
+
+This product includes software developed by Chenyme, DEEIX AI and the CPUI
+project (https://github.com/DEEIX-AI/cpui, https://cpui.io), used as the
+interface framework under the Apache License 2.0.
+
+CPUI itself acknowledges GPUI, shadcn/ui, SwiftUI, Tailwind CSS, HarfRust,
+Skrifa, zeno, winit, softbuffer and AccessKit.

@@ -1,0 +1,20 @@
+# 构建策略：只在 GitHub Actions 编译
+
+Status: 生效中（用户确认 2026-12）
+
+## 规则
+
+- 本机**不编译**。不运行 `cargo build` / `cargo check` / `cargo test` / `cargo clippy` / `cargo fmt`，也不启动 `dav` 之类的构建脚本。
+- 编译验证统一在 GitHub Actions 完成：`.github/workflows/build.yml`，`windows-latest` 单平台（用户明确只要 Windows）。
+- 触发节奏：**一个大模块写完**才 push 并触发一次 Action；不因为小改动反复跑 CI。
+- 本地只做静态审查：`read` / `grep` / `lsp_diagnostics`。写代码时假定 API 签名必须自己核对，而不是靠编译器兜底。
+
+## 为什么
+
+- 用户机器上编译 Tauri/图形栈代价高、易卡死；CI 是唯一可信的编译环境。
+- 单次 CI 成本高（vendored `mailx-core` 约 21 万行 + `cpui`），因此必须批量验证，而不是逐行验证。
+
+## 推论（写代码时）
+
+- 依赖版本必须钉住（`Cargo.lock` 随 vendor 一起提交），否则 CI 解析出的新版本会掩盖/放大问题。
+- 每次推送的改动要"自洽可编译"：宁可少写一个界面，也不要留 `todo!()` 之外的半截函数体。

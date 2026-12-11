@@ -1,0 +1,30 @@
+[workspace]
+members = ["app", "core"]
+resolver = "3"
+
+# Mirrors the upstream MailX workspace so that the vendored `core/` crate
+# (which inherits these values) builds unchanged.
+[workspace.package]
+version = "0.9.0"
+authors = ["MailNative contributors", "GuqierMcl and MailX contributors"]
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0"
+homepage = "https://github.com/issakk/MailNative"
+repository = "https://github.com/issakk/MailNative"
+publish = false
+
+[workspace.dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+getrandom = "0.3"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+mailx-core = { path = "core" }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+subtle = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

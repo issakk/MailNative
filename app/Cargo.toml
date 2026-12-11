@@ -1,0 +1,29 @@
+[package]
+name = "mailnative"
+description = "MailNative: a local-first desktop mail client with a CPU-rendered UI"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mailnative"
+path = "src/main.rs"
+
+[dependencies]
+cpui = "0.2.1"
+mailx-core = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Credentials live in the system credential store, never in our SQLite profile.
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }

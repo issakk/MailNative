@@ -1,0 +1,48 @@
+# Builds, tests nothing locally: this repository compiles only here.
+#
+# The vendored engine (`core/`) and the CPUI frontend are one Rust workspace.
+# A full build takes a while, so pushes are batched: finish a module, then push.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The toolchain comes from rust-toolchain.toml and is installed by rustup
+      # on first use.
+      - name: Toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Keep the cache when a build fails: the next push reuses the same
+          # dependency artifacts instead of starting from zero.
+          cache-on-failure: true
+          shared-key: windows-mailnative
+
+      - name: Build
+        run: cargo build --package mailnative
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailnative-windows-x64
+          path: target/debug/mailnative.exe
+          if-no-files-found: error
