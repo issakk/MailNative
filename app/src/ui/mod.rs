@@ -51,14 +51,20 @@ fn confirm_empty_trash(app: &mut App, ui: &mut Ui<'_>) {
 
 /// Deleting inside the trash deletes for good, so it asks first.
 fn confirm_permanent_delete(app: &mut App, ui: &mut Ui<'_>) {
-    if app.permanent_delete.is_none() {
+    if app.permanent_delete.is_empty() {
         return;
     }
     if !ui.is_dialog_open(PERMANENT_DELETE) {
         ui.open_dialog(PERMANENT_DELETE);
     }
+    let count = app.permanent_delete.len();
+    let title = if count > 1 {
+        format!("永久删除 {count} 封邮件？")
+    } else {
+        "永久删除这封邮件？".to_string()
+    };
     let confirmed = ui
-        .alert_dialog(PERMANENT_DELETE, "永久删除这封邮件？")
+        .alert_dialog(PERMANENT_DELETE, title)
         .description("它会从服务器上被删除，无法撤销。")
         .confirm("永久删除")
         .danger()
@@ -69,7 +75,7 @@ fn confirm_permanent_delete(app: &mut App, ui: &mut Ui<'_>) {
     }
     // Closed without confirming: the user changed their mind.
     if !ui.is_dialog_open(PERMANENT_DELETE) {
-        app.permanent_delete = None;
+        app.permanent_delete.clear();
     }
 }
 

@@ -1,5 +1,6 @@
 //! Application state and the actions the interface triggers.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,8 +55,10 @@ pub struct App {
 
     pub detail: Option<EmailDetail>,
     pub detail_id: Option<String>,
-    /// A message waiting for the second press that deletes it for good.
-    pub permanent_delete: Option<String>,
+    /// Messages ticked in the list, by id.
+    pub selection: BTreeSet<String>,
+    /// Messages waiting for the second press that deletes them for good.
+    pub permanent_delete: Vec<String>,
 
     pub status: Option<Status>,
     /// A deletion the user can still take back.
@@ -281,6 +284,7 @@ impl App {
         }
         self.nav = nav;
         self.search_applied.clear();
+        self.selection.clear();
         self.detail = None;
         self.detail_id = None;
         self.reload_rows();
@@ -289,6 +293,7 @@ impl App {
     /// Applied by the search box (Enter or the search button).
     pub fn apply_search(&mut self) {
         self.search_applied = self.search.trim().to_string();
+        self.selection.clear();
         self.reload_rows();
     }
 
@@ -483,10 +488,85 @@ impl App {
     /// Deleting in the trash deletes for good, so it asks first.
     pub fn request_delete(&mut self, email_id: String) {
         if self.nav.is_trash() {
-            self.permanent_delete = Some(email_id);
+            self.permanent_delete = vec![email_id];
         } else {
             self.delete(&email_id);
         }
+    }
+
+    /// Marks every ticked message read or unread.
+    pub fn mark_selection_read(&mut self, read: bool) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        let ids: Vec<String> = self.selection.iter().cloned().collect();
+        let mut failed = 0;
+        for id in &ids {
+            if core.set_message_flag(id, MessageFlag::Read, read).is_err() {
+                failed += 1;
+            }
+        }
+        if failed > 0 {
+            self.set_error(format!("{failed} 封邮件没能更新"));
+        } else {
+            self.set_status(format!("已更新 {} 封邮件", ids.len()));
+        }
+        self.selection.clear();
+        self.reload_folders();
+        self.reload_rows();
+    }
+
+    /// Archives every ticked message.
+    pub fn archive_selection(&mut self) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        let ids: Vec<String> = self.selection.iter().cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        match core.mail_archive(&ids) {
+            Ok(()) => {
+                self.set_status(format!("已归档 {} 封邮件", ids.len()));
+                self.selection.clear();
+                self.detail = None;
+                self.detail_id = None;
+                self.reload_folders();
+                self.reload_rows();
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    /// Deletes every ticked message; in the trash that asks for a second press.
+    pub fn delete_selection(&mut self) {
+        let ids: Vec<String> = self.selection.iter().cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        if self.nav.is_trash() {
+            self.permanent_delete = ids;
+            return;
+        }
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.delete_emails(&ids, false) {
+            Ok(deletion) => {
+                self.undo_delete = Some(deletion.batch_id);
+                self.set_status(format!("已删除 {} 封邮件，可以撤销", ids.len()));
+                self.selection.clear();
+                self.detail = None;
+                self.detail_id = None;
+                self.reload_folders();
+                self.reload_rows();
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
     }
 
     pub fn delete(&mut self, email_id: &str) {
@@ -505,16 +585,22 @@ impl App {
 
     /// The second press of a delete in the trash.
     pub fn confirm_permanent_delete(&mut self) {
-        let Some(email_id) = self.permanent_delete.take() else {
+        let ids = std::mem::take(&mut self.permanent_delete);
+        if ids.is_empty() {
             return;
-        };
+        }
         let Some(core) = self.core() else {
             return;
         };
-        match core.delete_emails(&[email_id.clone()], true) {
+        let count = ids.len();
+        match core.delete_emails(&ids, true) {
             Ok(_) => {
-                self.set_status("已永久删除");
-                self.after_row_change(&email_id);
+                self.set_status(format!("已永久删除 {count} 封邮件"));
+                self.selection.clear();
+                self.detail = None;
+                self.detail_id = None;
+                self.reload_folders();
+                self.reload_rows();
             }
             Err(error) => self.set_error(error),
         }

@@ -18,11 +18,15 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let can_undo_send = app.pending_send.is_some();
     let trash_view = app.nav.is_trash();
     let empty = app.is_empty();
+    let checked_ids = app.selection.clone();
+    let checked_count = checked_ids.len();
 
     let mut open: Option<String> = None;
     let mut star: Option<(String, bool)> = None;
     let mut open_draft: Option<String> = None;
     let mut delete_draft: Option<String> = None;
+    let mut toggles: Vec<(String, bool)> = Vec::new();
+    let mut batch: Option<Batch> = None;
 
     ui.column()
         .w(408)
@@ -209,13 +213,16 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                         .gap(8)
                         .bg(background)
                         .children_with_response(|ui| {
-                            ui.column().gap(4).items_center().children(|ui| {
+                            ui.column().gap(2).items_center().children(|ui| {
+                                let mut checked = checked_ids.contains(&id);
+                                let before = checked;
+                                ui.checkbox(&mut checked, "");
+                                if checked != before {
+                                    toggles.push((id.clone(), checked));
+                                }
                                 let label = if starred { "★" } else { "☆" };
                                 if ui.button(label).small().ghost().icon_only().clicked() {
                                     star = Some((id.clone(), !starred));
-                                }
-                                if unread {
-                                    ui.text("●").text_sm().text_color(t.accent);
                                 }
                             });
                             ui.column().w_fill().gap(2).children(|ui| {
@@ -245,6 +252,30 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                 });
             }
 
+            if checked_count > 0 {
+                ui.separator();
+                ui.row()
+                    .w_fill()
+                    .p(6)
+                    .gap(6)
+                    .items_center()
+                    .children(|ui| {
+                        ui.text(format!("已选 {checked_count} 封")).text_sm();
+                        if ui.button("标为已读").small().outline().clicked() {
+                            batch = Some(Batch::Read);
+                        }
+                        if ui.button("归档").small().outline().clicked() {
+                            batch = Some(Batch::Archive);
+                        }
+                        if ui.button("删除").small().danger().clicked() {
+                            batch = Some(Batch::Delete);
+                        }
+                        ui.spacer();
+                        if ui.button("取消选择").small().ghost().clicked() {
+                            batch = Some(Batch::Clear);
+                        }
+                    });
+            }
             ui.separator();
             ui.row()
                 .w_fill()
@@ -273,6 +304,20 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                 });
         });
 
+    for (id, checked) in toggles {
+        if checked {
+            app.selection.insert(id);
+        } else {
+            app.selection.remove(&id);
+        }
+    }
+    match batch {
+        Some(Batch::Read) => app.mark_selection_read(true),
+        Some(Batch::Archive) => app.archive_selection(),
+        Some(Batch::Delete) => app.delete_selection(),
+        Some(Batch::Clear) => app.clear_selection(),
+        None => {}
+    }
     if let Some((id, wanted)) = star {
         app.toggle_star(&id, wanted);
     }
@@ -285,6 +330,13 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     if let Some(id) = open {
         app.open_email(id);
     }
+}
+
+enum Batch {
+    Read,
+    Archive,
+    Delete,
+    Clear,
 }
 
 fn draft_kind_label(kind: &mailx_core::DraftKind) -> &'static str {
