@@ -19,7 +19,9 @@
 
 ## 构建
 
-本机不编译。所有编译验证在 GitHub Actions 的 `build` 工作流里完成（`windows-latest`），推送后到 Actions 页面下载 `mailnative-windows-x64` 产物。
+本机不编译。所有编译验证在 GitHub Actions 的 `build` 工作流里完成（`windows-latest`），推送后到 Actions 页面下载 `mailnative-windows-x64` 产物（`mailnative.exe`）。只推文档（`*.md`、`.trellis/`）不会触发构建。
+
+当前状态：`main` 上首次完整构建已通过，产物约 13 MB（debug）。
 
 想在本机运行（可选，不推荐在开发机上做完整构建）：
 
@@ -28,6 +30,12 @@ cargo run -p mailnative
 ```
 
 首次运行会创建数据目录 `%APPDATA%\MailNative`（macOS 为 `~/Library/Application Support/MailNative`），然后在「添加账号」里填写邮箱地址、密码/授权码和服务器设置。
+
+## 已实现 / 未实现
+
+已实现：账号添加（IMAP/SMTP + 常见服务商预设）、多账号收件箱与各角色文件夹、自定义文件夹、搜索、按需拉取正文与列表摘要、星标/已读/归档/删除与删除撤销、回复（引擎生成引用草稿）与写信发送、手动同步、系统凭据库保存密码。
+
+未实现：附件下载与添加、草稿箱浏览（本地草稿）、账号编辑/删除、邮件移动与文件夹管理、会话视图、OAuth 登录、通知与托盘。
 
 ## 许可证
 

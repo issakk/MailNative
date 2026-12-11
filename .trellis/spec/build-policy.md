@@ -18,3 +18,10 @@ Status: 生效中（用户确认 2026-12）
 
 - 依赖版本必须钉住（`Cargo.lock` 随 vendor 一起提交），否则 CI 解析出的新版本会掩盖/放大问题。
 - 每次推送的改动要"自洽可编译"：宁可少写一个界面，也不要留 `todo!()` 之外的半截函数体。
+
+## 实测（2026-12-11）
+
+- 首次完整构建（run 48780379899）：成功，产物 `mailnative-windows-x64` 约 13 MB（debug）。
+- 无缓存时约 10 分钟；有 `Swatinem/rust-cache` 缓存后约 3 分钟。
+- 只推文档不会触发构建：工作流对 `**/*.md`、`.trellis/**`、`.agents/**`、`.pi/**` 配了 `paths-ignore`。
+- vendor 漏拷外部资源会在 `mailx-core` 编译期报 `couldn't read core\src\../../locales/...`（见 `mailx-core-vendor.md`）。

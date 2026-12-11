@@ -17,3 +17,9 @@ Status: 生效中（用户确认 2026-12）
 ## 注意
 
 - cpui 的 `App` 每帧重跑 `ui()`：不要在 `ui()` 里做 IO。列表/详情等数据缓存在 app 状态里，事件到达时才重查。
+
+### 已踩过的坑
+
+- **不要把 `Element` 绑定到变量**。`Element` 带 `Drop`，绑定后它对 `&mut Ui` 的借用会活到作用域结束，后面任何 `ui.*` 调用都是 E0499。要条件样式就用一次链式调用：`ui.text(x).when(cond, |t| t.font_semibold()).truncate();`。
+- 交互容器（可点整行）用 `children_with_response` 拿 `Response`；行内的按钮点击归按钮，不会穿透到容器。
+- `Empty`、`Dialog` 这类返回 widget 而不是 `Element` 的组件，必须调用 `.children(...)` 才会真正绘制/关闭。
