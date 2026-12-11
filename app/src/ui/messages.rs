@@ -1,4 +1,5 @@
-//! The message list: a search box, the rows and the status line.
+//! The message list: a search box, the rows and the status line. Local drafts
+//! take the same place when the drafts view is open.
 
 use cpui::{IconName, Ui};
 
@@ -7,7 +8,9 @@ use crate::util;
 
 pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let t = ui.theme();
+    let drafts_view = app.nav.is_drafts();
     let rows = app.rows.clone();
+    let drafts = app.drafts.clone();
     let selected = app.detail_id.clone();
     let status = app.status.clone();
     let can_undo = app.undo_delete.is_some();
@@ -15,6 +18,8 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
 
     let mut open: Option<String> = None;
     let mut star: Option<(String, bool)> = None;
+    let mut open_draft: Option<String> = None;
+    let mut delete_draft: Option<String> = None;
 
     ui.column()
         .w(408)
@@ -62,89 +67,169 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
             ui.separator();
 
             if empty {
+                let title = if drafts_view {
+                    "还没有草稿"
+                } else {
+                    "这里没有邮件"
+                };
+                let description = if drafts_view {
+                    "写信时会自动保存到这里，关掉窗口也不会丢。"
+                } else {
+                    "同步完成后，这个文件夹里的邮件会出现在这里。"
+                };
                 ui.column()
                     .w_fill()
                     .h_fill()
                     .justify_center()
                     .items_center()
                     .children(|ui| {
-                        ui.empty("这里没有邮件")
-                            .icon(IconName::Inbox)
-                            .description("同步完成后，这个文件夹里的邮件会出现在这里。")
+                        ui.empty(title)
+                            .icon(if drafts_view {
+                                IconName::FileText
+                            } else {
+                                IconName::Inbox
+                            })
+                            .description(description)
                             .children(|ui| {
-                                if ui.button("立即同步").outline().small().clicked() {
+                                if drafts_view {
+                                    if ui.button("写一封").primary().small().clicked() {
+                                        app.start_compose();
+                                    }
+                                } else if ui.button("立即同步").outline().small().clicked() {
                                     app.refresh_sync();
                                 }
                             });
                     });
-            } else {
-                ui.list(rows.len())
-                    .row_height(76)
-                    .fill()
-                    .show(|ui, index| {
-                        let Some(row) = rows.get(index) else {
-                            return;
-                        };
-                        let unread = !row.is_read;
-                        let starred = row.is_starred;
-                        let is_selected = selected.as_deref() == Some(row.id.as_str());
-                        let background = if is_selected {
-                            t.background.mix(t.accent, 0.16)
-                        } else {
-                            t.background
-                        };
-                        let sender = util::sender_label(&row.from);
-                        let when = util::format_when(&row.received_at);
-                        let subject = if row.subject.trim().is_empty() {
-                            "(无主题)".to_string()
-                        } else {
-                            row.subject.clone()
-                        };
-                        let preview = row.preview.clone();
-                        let id = row.id.clone();
-                        let (_, response) = ui
-                            .row()
-                            .w_fill()
-                            .h_fill()
-                            .px(8)
-                            .py(6)
-                            .gap(8)
-                            .bg(background)
-                            .children_with_response(|ui| {
-                                ui.column().gap(4).items_center().children(|ui| {
-                                    let label = if starred { "★" } else { "☆" };
-                                    if ui.button(label).small().ghost().icon_only().clicked() {
-                                        star = Some((id.clone(), !starred));
-                                    }
-                                    if unread {
-                                        ui.text("●").text_sm().text_color(t.accent);
-                                    }
-                                });
-                                ui.column().w_fill().gap(2).children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .gap(8)
-                                        .children(|ui| {
-                                            ui.text(sender)
-                                                .when(unread, |text| text.font_semibold())
-                                                .truncate();
-                                            ui.spacer();
-                                            ui.text(when).text_sm().muted();
-                                        });
-                                    ui.text(subject)
-                                        .when(unread, |text| text.font_semibold())
-                                        .truncate();
-                                    ui.text(preview).text_sm().muted().line_clamp(1);
-                                });
+            } else if drafts_view {
+                ui.list(drafts.len()).row_height(84).fill().show(|ui, index| {
+                    let Some(draft) = drafts.get(index) else {
+                        return;
+                    };
+                    let to = if draft.to.is_empty() {
+                        "(没有收件人)".to_string()
+                    } else {
+                        draft
+                            .to
+                            .iter()
+                            .map(util::sender_label)
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    };
+                    let subject = if draft.subject.trim().is_empty() {
+                        "(无主题)".to_string()
+                    } else {
+                        draft.subject.clone()
+                    };
+                    let preview = draft.preview.clone();
+                    let when = util::format_when(&draft.updated_at);
+                    let kind = draft_kind_label(&draft.kind);
+                    let id = draft.id.clone();
+                    let (_, response) = ui
+                        .row()
+                        .w_fill()
+                        .h_fill()
+                        .px(10)
+                        .py(6)
+                        .gap(8)
+                        .bg(t.background)
+                        .children_with_response(|ui| {
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .gap(8)
+                                    .children(|ui| {
+                                        ui.badge(kind).tone(cpui::Tone::Accent);
+                                        ui.text(to).truncate();
+                                        ui.spacer();
+                                        ui.text(when).text_sm().muted();
+                                    });
+                                ui.text(subject).font_medium().truncate();
+                                ui.text(preview).text_sm().muted().line_clamp(1);
                             });
-                        if response.clicked() && !is_selected {
-                            open = Some(id);
-                        }
-                        if response.hovered() {
-                            ui.set_cursor(cpui::CursorIcon::Pointer);
-                        }
-                    });
+                            if ui
+                                .button("删除")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Trash)
+                                .icon_only()
+                                .clicked()
+                            {
+                                delete_draft = Some(id.clone());
+                            }
+                        });
+                    if response.clicked() {
+                        open_draft = Some(id);
+                    }
+                    if response.hovered() {
+                        ui.set_cursor(cpui::CursorIcon::Pointer);
+                    }
+                });
+            } else {
+                ui.list(rows.len()).row_height(76).fill().show(|ui, index| {
+                    let Some(row) = rows.get(index) else {
+                        return;
+                    };
+                    let unread = !row.is_read;
+                    let starred = row.is_starred;
+                    let is_selected = selected.as_deref() == Some(row.id.as_str());
+                    let background = if is_selected {
+                        t.background.mix(t.accent, 0.16)
+                    } else {
+                        t.background
+                    };
+                    let sender = util::sender_label(&row.from);
+                    let when = util::format_when(&row.received_at);
+                    let subject = if row.subject.trim().is_empty() {
+                        "(无主题)".to_string()
+                    } else {
+                        row.subject.clone()
+                    };
+                    let preview = row.preview.clone();
+                    let id = row.id.clone();
+                    let (_, response) = ui
+                        .row()
+                        .w_fill()
+                        .h_fill()
+                        .px(8)
+                        .py(6)
+                        .gap(8)
+                        .bg(background)
+                        .children_with_response(|ui| {
+                            ui.column().gap(4).items_center().children(|ui| {
+                                let label = if starred { "★" } else { "☆" };
+                                if ui.button(label).small().ghost().icon_only().clicked() {
+                                    star = Some((id.clone(), !starred));
+                                }
+                                if unread {
+                                    ui.text("●").text_sm().text_color(t.accent);
+                                }
+                            });
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .gap(8)
+                                    .children(|ui| {
+                                        ui.text(sender)
+                                            .when(unread, |text| text.font_semibold())
+                                            .truncate();
+                                        ui.spacer();
+                                        ui.text(when).text_sm().muted();
+                                    });
+                                ui.text(subject)
+                                    .when(unread, |text| text.font_semibold())
+                                    .truncate();
+                                ui.text(preview).text_sm().muted().line_clamp(1);
+                            });
+                        });
+                    if response.clicked() && !is_selected {
+                        open = Some(id);
+                    }
+                    if response.hovered() {
+                        ui.set_cursor(cpui::CursorIcon::Pointer);
+                    }
+                });
             }
 
             ui.separator();
@@ -172,7 +257,22 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     if let Some((id, wanted)) = star {
         app.toggle_star(&id, wanted);
     }
+    if let Some(id) = delete_draft {
+        app.delete_draft(&id);
+    }
+    if let Some(id) = open_draft {
+        app.open_draft(&id);
+    }
     if let Some(id) = open {
         app.open_email(id);
+    }
+}
+
+fn draft_kind_label(kind: &mailx_core::DraftKind) -> &'static str {
+    match kind {
+        mailx_core::DraftKind::New => "新邮件",
+        mailx_core::DraftKind::Reply => "回复",
+        mailx_core::DraftKind::ReplyAll => "回复全部",
+        mailx_core::DraftKind::Forward => "转发",
     }
 }

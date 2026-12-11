@@ -4,13 +4,14 @@ use cpui::{IconName, Ui};
 use mailx_core::FolderRole;
 
 use crate::app::App;
-use crate::model::{AddAccountForm, Nav, View};
+use crate::model::{AccountForm, Nav, View};
 
 pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let mut nav = app.nav.clone();
     let mut picked_account: Option<Option<String>> = None;
     let mut start_add = false;
+    let mut open_settings = false;
 
     ui.column()
         .w(240)
@@ -77,16 +78,28 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
             if let Some(label) = app.synced_label() {
                 ui.text(format!("上次同步 {label}")).text_sm().muted();
             }
-            if ui
-                .button("添加账号")
-                .outline()
-                .small()
-                .w_fill()
-                .icon(IconName::Plus)
-                .clicked()
-            {
-                start_add = true;
-            }
+            ui.row().w_fill().gap(4).children(|ui| {
+                if ui
+                    .button("添加账号")
+                    .outline()
+                    .small()
+                    .w_fill()
+                    .icon(IconName::Plus)
+                    .clicked()
+                {
+                    start_add = true;
+                }
+                if ui
+                    .button("账号设置")
+                    .outline()
+                    .small()
+                    .w_fill()
+                    .icon(IconName::Gear)
+                    .clicked()
+                {
+                    open_settings = true;
+                }
+            });
         });
 
     if let Some(account) = picked_account {
@@ -99,7 +112,10 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
         app.go(nav);
     }
     if start_add {
-        app.add = Some(AddAccountForm::default());
+        app.add = Some(AccountForm::default());
         app.open_add = true;
+    }
+    if open_settings {
+        app.open_account_settings();
     }
 }

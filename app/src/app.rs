@@ -1,18 +1,22 @@
 //! Application state and the actions the interface triggers.
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpui::{App as CpuiApp, Ui};
 use mailx_core::{
-    Account, AccountConfigInput, AccountSyncState, ArchiveScope, AuthenticationInput, BodyState,
-    Caller, ConnectionConfig, CreateAccountRequest, CreateDraftFromRequest, CreateDraftRequest,
-    DraftKind, EmailDetail, EmailListQuery, EmailSummary, Folder, FolderRole, MailxCore, MessageFlag,
-    PasswordAuthenticationInput, PreviewState, QueueSendRequest, RouteInput, SecretUpdate, TlsMode,
-    UpdateDraftRequest,
+    Account, AccountConfigInput, AccountProfileInput, AccountSyncState, AddAttachmentRequest,
+    ArchiveScope, AuthenticationInput, BodyState, Caller, ConnectionConfig, ConnectionInput,
+    CreateAccountRequest, CreateDraftFromRequest, CreateDraftRequest, Draft, DraftKind, DraftSummary,
+    EmailDetail, EmailListQuery, EmailSummary, Folder, FolderRole, LocalFolderSourcePolicy,
+    MailConnection, MailxCore, MessageFlag, PasswordAuthenticationInput, PreviewState,
+    QueueSendRequest, RemoveAccountRequest, RemoveAttachmentRequest, RouteInput, SecretUpdate,
+    TlsMode, UpdateConnectionRequest, UpdateDraftRequest, UpdateProfileRequest,
 };
 
 use crate::host::Host;
-use crate::model::{AddAccountForm, ComposeForm, Nav, Status, View};
+use crate::model::{AccountForm, AccountFormMode, ComposeForm, Nav, Notice, Status, View};
 use crate::util;
 
 /// How many messages one list load asks the engine for.
@@ -25,6 +29,9 @@ const PREVIEW_BATCH: usize = 60;
 /// workers does not turn into one SQLite query per frame.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// How long the composer waits after the last keystroke before saving.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(1200);
+
 #[derive(Default)]
 pub struct App {
     pub host: Option<Host>,
@@ -34,6 +41,7 @@ pub struct App {
     pub accounts: Vec<Account>,
     pub folders: Vec<Folder>,
     pub rows: Vec<EmailSummary>,
+    pub drafts: Vec<DraftSummary>,
     pub sync_states: Vec<AccountSyncState>,
 
     pub nav: Nav,
@@ -43,14 +51,20 @@ pub struct App {
 
     pub detail: Option<EmailDetail>,
     pub detail_id: Option<String>,
+    /// A message waiting for the second press that deletes it for good.
+    pub permanent_delete: Option<String>,
 
     pub status: Option<Status>,
     /// A deletion the user can still take back.
     pub undo_delete: Option<String>,
     pub last_refresh: Option<Instant>,
+    /// Results of background work, drained at the start of every frame.
+    pub notices: Arc<Mutex<Vec<Notice>>>,
 
-    pub add: Option<AddAccountForm>,
+    pub add: Option<AccountForm>,
     pub compose: Option<ComposeForm>,
+    /// When the composer's content last changed.
+    pub last_edit: Option<Instant>,
     /// The next frame should open a dialog whose state has just been created.
     pub open_add: bool,
     pub open_compose: bool,
@@ -88,12 +102,27 @@ impl App {
         });
     }
 
+    /// Picks up what background tasks reported since the last frame.
+    fn drain_notices(&mut self) {
+        let drained: Vec<Notice> = match self.notices.lock() {
+            Ok(mut queue) => queue.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        if let Some(last) = drained.into_iter().last() {
+            self.status = Some(Status {
+                text: last.text,
+                error: last.error,
+            });
+        }
+    }
+
     // ---------------------------------------------------------------- loading
 
     /// Reloads everything the window shows.
     pub fn reload_all(&mut self) {
         self.reload_accounts();
         self.reload_folders();
+        self.reload_drafts();
         self.reload_rows();
         self.reload_sync_states();
     }
@@ -133,6 +162,18 @@ impl App {
         self.folders = folders;
     }
 
+    /// Local drafts, newest first. They are not mail: they live in the engine's
+    /// own table, so they are listed here even when no folder is synced.
+    pub fn reload_drafts(&mut self) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.draft_list(self.account_filter.as_deref()) {
+            Ok(drafts) => self.drafts = drafts,
+            Err(_) => self.drafts.clear(),
+        }
+    }
+
     pub fn reload_sync_states(&mut self) {
         let Some(core) = self.core() else {
             return;
@@ -144,6 +185,13 @@ impl App {
         let Some(core) = self.core() else {
             return;
         };
+        if self.nav.is_drafts() {
+            self.reload_drafts();
+            self.rows.clear();
+            self.detail = None;
+            self.detail_id = None;
+            return;
+        }
         let query = self.query();
         match core.list_emails(&query) {
             Ok(page) => {
@@ -203,6 +251,7 @@ impl App {
                     query.exclude_folder_roles = vec![FolderRole::Junk, FolderRole::Trash];
                 }
                 View::Sent => query.folder_role = Some(FolderRole::Sent),
+                View::Drafts => {}
                 View::Junk => query.folder_role = Some(FolderRole::Junk),
                 View::Trash => query.folder_role = Some(FolderRole::Trash),
             },
@@ -245,6 +294,7 @@ impl App {
         }
         self.last_refresh = Some(now);
         self.reload_folders();
+        self.reload_drafts();
         self.reload_rows();
         self.reload_sync_states();
         self.refresh_detail();
@@ -293,6 +343,38 @@ impl App {
         let events = host.events.clone();
         handle.spawn(async move {
             let _ = core.body_document(email_id).await;
+            events.kick();
+        });
+    }
+
+    /// Writes one attachment of the open message to `path`, off the UI thread.
+    pub fn save_attachment(&mut self, email_id: String, attachment_id: String, path: PathBuf) {
+        let (Some(core), Some(host)) = (self.core(), self.host.as_ref()) else {
+            return;
+        };
+        let handle = host.handle.clone();
+        let events = host.events.clone();
+        let notices = self.notices.clone();
+        handle.spawn(async move {
+            let notice = match core.attachment_content(email_id, attachment_id).await {
+                Ok(file) => match std::fs::write(&path, &file.bytes) {
+                    Ok(()) => Notice {
+                        text: format!("已保存到 {}", path.display()),
+                        error: false,
+                    },
+                    Err(error) => Notice {
+                        text: format!("无法写入 {}：{error}", path.display()),
+                        error: true,
+                    },
+                },
+                Err(error) => Notice {
+                    text: error.message,
+                    error: true,
+                },
+            };
+            if let Ok(mut queue) = notices.lock() {
+                queue.push(notice);
+            }
             events.kick();
         });
     }
@@ -383,6 +465,15 @@ impl App {
         }
     }
 
+    /// Deleting in the trash deletes for good, so it asks first.
+    pub fn request_delete(&mut self, email_id: String) {
+        if self.nav.is_trash() {
+            self.permanent_delete = Some(email_id);
+        } else {
+            self.delete(&email_id);
+        }
+    }
+
     pub fn delete(&mut self, email_id: &str) {
         let Some(core) = self.core() else {
             return;
@@ -392,6 +483,23 @@ impl App {
                 self.undo_delete = Some(deletion.batch_id);
                 self.set_status("已删除，可以撤销");
                 self.after_row_change(email_id);
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    /// The second press of a delete in the trash.
+    pub fn confirm_permanent_delete(&mut self) {
+        let Some(email_id) = self.permanent_delete.take() else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.delete_emails(&[email_id.clone()], true) {
+            Ok(_) => {
+                self.set_status("已永久删除");
+                self.after_row_change(&email_id);
             }
             Err(error) => self.set_error(error),
         }
@@ -452,113 +560,200 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// Opens the composer on a new draft. The draft exists from the first
+    /// keystroke so autosave and attachments have a home.
     pub fn start_compose(&mut self) {
         if self.accounts.is_empty() {
             self.set_error("请先添加一个邮箱账号");
             return;
         }
-        self.compose = Some(ComposeForm {
-            account_id: self.default_account(),
-            ..ComposeForm::default()
-        });
-        self.open_compose = true;
+        let account_id = self.default_account();
+        let Some(core) = self.core() else {
+            return;
+        };
+        let request = CreateDraftRequest {
+            account_id: Some(account_id.clone()),
+            sender_address: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: String::new(),
+            body_html: String::new(),
+            client_mutation_id: util::new_id(),
+            signature: None,
+            template: None,
+        };
+        match core.draft_create(request, &account_id) {
+            Ok(draft) => self.open_draft_window(draft),
+            Err(error) => self.set_error(error),
+        }
     }
 
-    /// Replies to the open message: the engine builds the quoted draft, and
-    /// the composer only edits it.
-    pub fn start_reply(&mut self) {
+    /// Replies, replies to all or forwards: the engine builds the quoted draft
+    /// and the composer only edits it.
+    pub fn start_reply(&mut self, kind: DraftKind) {
         let (Some(core), Some(detail)) = (self.core(), self.detail.clone()) else {
             return;
         };
         let request = CreateDraftFromRequest {
             email_id: detail.summary.id.clone(),
-            kind: DraftKind::Reply,
+            kind,
             client_mutation_id: util::new_id(),
             sender_address: None,
             signature: None,
             template: None,
         };
         match core.create_draft_from(request) {
-            Ok(draft) => {
-                self.compose = Some(ComposeForm {
-                    draft_id: Some(draft.id),
-                    revision: draft.revision,
-                    account_id: draft.account_id,
-                    to: join_addresses(&draft.to),
-                    cc: join_addresses(&draft.cc),
-                    subject: draft.subject,
-                    body: draft.body_text,
-                    original_html: Some(draft.body_html),
-                    body_dirty: false,
-                    error: None,
-                });
-                self.open_compose = true;
+            Ok(draft) => self.open_draft_window(draft),
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    /// Opens a saved draft in the composer.
+    pub fn open_draft(&mut self, draft_id: &str) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.get_draft(draft_id) {
+            Ok(draft) => self.open_draft_window(draft),
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn open_draft_window(&mut self, draft: Draft) {
+        let policy = self
+            .core()
+            .and_then(|core| core.attachment_policy(&draft.account_id).ok())
+            .unwrap_or_default();
+        self.compose = Some(ComposeForm {
+            draft_id: Some(draft.id),
+            revision: draft.revision,
+            account_id: draft.account_id,
+            to: join_addresses(&draft.to),
+            cc: join_addresses(&draft.cc),
+            subject: draft.subject,
+            body: draft.body_text,
+            original_html: Some(draft.body_html),
+            body_dirty: false,
+            attachments: draft.attachments,
+            max_total_bytes: policy.max_total_bytes,
+            max_count: policy.max_count,
+            error: None,
+            dirty: false,
+            save_failed: false,
+        });
+        self.open_compose = true;
+        self.last_edit = None;
+    }
+
+    pub fn delete_draft(&mut self, draft_id: &str) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.draft_delete(draft_id) {
+            Ok(()) => {
+                if self.compose.as_ref().and_then(|form| form.draft_id.as_deref()) == Some(draft_id) {
+                    self.compose = None;
+                }
+                self.set_status("草稿已删除");
+                self.reload_drafts();
+                self.reload_rows();
             }
             Err(error) => self.set_error(error),
         }
     }
 
-    /// Saves the composer's content and queues it for sending.
-    pub fn send_compose(&mut self) {
+    /// Saves what the composer holds into its draft.
+    fn save_compose_draft(&mut self) -> bool {
         let Some(form) = self.compose.clone() else {
-            return;
+            return false;
         };
         let Some(core) = self.core() else {
-            return;
+            return false;
         };
-        let to = util::parse_addresses(&form.to);
-        if to.is_empty() {
-            self.set_compose_error("请填写收件人地址");
-            return;
-        }
+        let Some(draft_id) = form.draft_id.clone() else {
+            return false;
+        };
         let html = match (&form.original_html, form.body_dirty) {
             (Some(html), false) => html.clone(),
             _ => util::text_to_html(&form.body),
         };
-        let cc = util::parse_addresses(&form.cc);
-        let account_id = if form.account_id.is_empty() {
-            None
-        } else {
-            Some(form.account_id.clone())
+        let request = UpdateDraftRequest {
+            id: draft_id,
+            expected_revision: form.revision,
+            account_id: if form.account_id.is_empty() {
+                None
+            } else {
+                Some(form.account_id.clone())
+            },
+            sender_address: None,
+            to: util::parse_addresses(&form.to),
+            cc: util::parse_addresses(&form.cc),
+            bcc: Vec::new(),
+            subject: form.subject.clone(),
+            body_html: html,
         };
-        let saved = match &form.draft_id {
-            Some(id) => core
-                .draft_update(UpdateDraftRequest {
-                    id: id.clone(),
-                    expected_revision: form.revision,
-                    account_id,
-                    sender_address: None,
-                    to,
-                    cc,
-                    bcc: Vec::new(),
-                    subject: form.subject.clone(),
-                    body_html: html,
-                })
-                .map(|draft| (draft.id, draft.revision)),
-            None => core
-                .draft_create(
-                    CreateDraftRequest {
-                        account_id,
-                        sender_address: None,
-                        to,
-                        cc,
-                        bcc: Vec::new(),
-                        subject: form.subject.clone(),
-                        body_html: html,
-                        client_mutation_id: util::new_id(),
-                        signature: None,
-                        template: None,
-                    },
-                    &form.account_id,
-                )
-                .map(|draft| (draft.id, draft.revision)),
-        };
-        let (draft_id, revision) = match saved {
-            Ok(saved) => saved,
-            Err(error) => {
-                self.set_compose_error(error.message);
-                return;
+        match core.draft_update(request) {
+            Ok(draft) => {
+                if let Some(current) = self.compose.as_mut() {
+                    current.revision = draft.revision;
+                    current.attachments = draft.attachments;
+                    current.dirty = false;
+                    current.save_failed = false;
+                    if current.body_dirty {
+                        // What the engine now holds came from the plain text,
+                        // so the next save must regenerate it the same way.
+                        current.original_html = None;
+                    }
+                }
+                true
             }
+            Err(error) => {
+                if let Some(current) = self.compose.as_mut() {
+                    current.save_failed = true;
+                }
+                self.set_compose_error(error.message);
+                false
+            }
+        }
+    }
+
+    /// Saves the draft once the user stops typing.
+    pub fn tick_autosave(&mut self, ui: &mut Ui<'_>) {
+        let Some(form) = self.compose.as_ref() else {
+            return;
+        };
+        if !form.dirty {
+            return;
+        }
+        let elapsed = self.last_edit.map(|at| at.elapsed()).unwrap_or(AUTOSAVE_DELAY);
+        if elapsed < AUTOSAVE_DELAY {
+            ui.request_repaint_after(AUTOSAVE_DELAY.saturating_sub(elapsed));
+            return;
+        }
+        self.save_compose_draft();
+    }
+
+    /// Saves and queues the composer's content for sending.
+    pub fn send_compose(&mut self) {
+        let Some(form) = self.compose.clone() else {
+            return;
+        };
+        if util::parse_addresses(&form.to).is_empty() {
+            self.set_compose_error("请填写收件人地址");
+            return;
+        }
+        if !self.save_compose_draft() {
+            return;
+        }
+        let Some(saved) = self.compose.clone() else {
+            return;
+        };
+        let (Some(draft_id), revision) = (saved.draft_id.clone(), saved.revision) else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
         };
         let queued = core.queue_send(
             Caller::Composer,
@@ -573,8 +768,123 @@ impl App {
         match queued {
             Ok(_) => {
                 self.compose = None;
+                self.last_edit = None;
                 self.set_status("已加入发送队列");
+                self.reload_drafts();
                 self.reload_rows();
+            }
+            Err(error) => self.set_compose_error(error.message),
+        }
+    }
+
+    /// Closes the composer. Unsaved typing is saved first, and a draft the user
+    /// never filled in is deleted so it does not clutter the drafts list.
+    pub fn cancel_compose(&mut self) {
+        let Some(form) = self.compose.clone() else {
+            return;
+        };
+        self.last_edit = None;
+        let mut current = form.clone();
+        if form.dirty && self.save_compose_draft() {
+            if let Some(saved) = self.compose.clone() {
+                current = saved;
+            }
+        }
+        let blank = current.to.trim().is_empty()
+            && current.cc.trim().is_empty()
+            && current.subject.trim().is_empty()
+            && current.body.trim().is_empty()
+            && current.attachments.is_empty();
+        if let (true, Some(draft_id), Some(core)) =
+            (blank, current.draft_id.clone(), self.core())
+        {
+            let _ = core.draft_delete(&draft_id);
+        }
+        self.compose = None;
+        self.reload_drafts();
+    }
+
+    /// Reads the chosen files and attaches them to the open draft.
+    pub fn add_attachments(&mut self, paths: Vec<PathBuf>) {
+        let Some(form) = self.compose.clone() else {
+            return;
+        };
+        let (Some(core), Some(draft_id)) = (self.core(), form.draft_id.clone()) else {
+            return;
+        };
+        let mut revision = form.revision;
+        let mut total: u64 = form.attachments.iter().map(|part| part.size).sum();
+        let mut count = form.attachments.len() as u32;
+        for path in paths {
+            let Some(name) = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+            else {
+                continue;
+            };
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.set_compose_error(format!("无法读取 {name}：{error}"));
+                    return;
+                }
+            };
+            let size = bytes.len() as u64;
+            if count >= form.max_count {
+                self.set_compose_error(format!("附件最多 {} 个", form.max_count));
+                return;
+            }
+            if total + size > form.max_total_bytes {
+                self.set_compose_error(format!(
+                    "附件总大小超过 {} MB",
+                    form.max_total_bytes / (1024 * 1024)
+                ));
+                return;
+            }
+            let request = AddAttachmentRequest {
+                draft_id: draft_id.clone(),
+                expected_revision: revision,
+                file_name: name,
+            };
+            match core.add_attachment(request, &bytes) {
+                Ok(draft) => {
+                    revision = draft.revision;
+                    total += size;
+                    count += 1;
+                    if let Some(current) = self.compose.as_mut() {
+                        current.revision = draft.revision;
+                        current.attachments = draft.attachments;
+                    }
+                }
+                Err(error) => {
+                    self.set_compose_error(error.message);
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn remove_attachment(&mut self, attachment_id: &str) {
+        let Some(form) = self.compose.clone() else {
+            return;
+        };
+        let Some(draft_id) = form.draft_id.clone() else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        let request = RemoveAttachmentRequest {
+            draft_id,
+            attachment_id: attachment_id.to_string(),
+            expected_revision: form.revision,
+        };
+        match core.remove_attachment(request) {
+            Ok(draft) => {
+                if let Some(current) = self.compose.as_mut() {
+                    current.revision = draft.revision;
+                    current.attachments = draft.attachments;
+                }
             }
             Err(error) => self.set_compose_error(error.message),
         }
@@ -586,10 +896,49 @@ impl App {
         }
     }
 
-    // ---------------------------------------------------------- add account
+    // ---------------------------------------------------------- account form
 
-    /// Writes the form's account and starts syncing it.
-    pub fn create_account(&mut self) {
+    /// Opens the account dialog on the selected account, or the first one.
+    pub fn open_account_settings(&mut self) {
+        let Some(account_id) = self
+            .account_filter
+            .clone()
+            .or_else(|| self.accounts.first().map(|account| account.id.clone()))
+        else {
+            self.set_error("还没有账号，请先添加");
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        let Ok(account) = core.get_account(&account_id) else {
+            self.set_error("无法读取账号设置");
+            return;
+        };
+        let mut form = AccountForm {
+            mode: AccountFormMode::Edit {
+                account_id: account.id.clone(),
+                revision: account.revision,
+            },
+            email: account.email_address.clone(),
+            display_name: account.display_name.clone(),
+            sender_name: account.sender_name.clone().unwrap_or_default(),
+            ..AccountForm::default()
+        };
+        if let Some((imap, smtp)) = account.connection.imap_smtp() {
+            form.imap_host = imap.host.clone();
+            form.imap_port = imap.port.to_string();
+            form.smtp_host = smtp.host.clone();
+            form.smtp_port = smtp.port.to_string();
+            form.starttls = imap.tls == TlsMode::StartTls || smtp.tls == TlsMode::StartTls;
+        }
+        self.add = Some(form);
+        self.open_add = true;
+    }
+
+    /// Creates the account, or saves the connection and profile of an existing
+    /// one. An empty password keeps the stored secret.
+    pub fn save_account(&mut self) {
         let Some(form) = self.add.clone() else {
             return;
         };
@@ -601,7 +950,7 @@ impl App {
             self.set_add_error("请填写完整的邮箱地址");
             return;
         }
-        if form.password.is_empty() {
+        if !form.is_edit() && form.password.is_empty() {
             self.set_add_error("请填写密码或授权码");
             return;
         }
@@ -617,8 +966,27 @@ impl App {
             self.set_add_error("请填写收件和发件服务器地址");
             return;
         }
-        let tls_imap = tls_for(imap_port, form.starttls);
-        let tls_smtp = tls_for(smtp_port, form.starttls);
+        let imap = ConnectionConfig {
+            host: form.imap_host.trim().to_string(),
+            port: imap_port,
+            tls: tls_for(imap_port, form.starttls),
+            username: email.clone(),
+            trusted_certificate: None,
+        };
+        let smtp = ConnectionConfig {
+            host: form.smtp_host.trim().to_string(),
+            port: smtp_port,
+            tls: tls_for(smtp_port, form.starttls),
+            username: email.clone(),
+            trusted_certificate: None,
+        };
+        let password = if form.password.is_empty() {
+            SecretUpdate::Keep
+        } else {
+            SecretUpdate::Replace {
+                value: mailx_core::secrets::SecretValue::new(form.password.clone()),
+            }
+        };
         let display_name = if form.display_name.trim().is_empty() {
             email.clone()
         } else {
@@ -632,46 +1000,112 @@ impl App {
                 Some(name.to_string())
             }
         };
-        let request = CreateAccountRequest {
-            request_id: util::new_id(),
-            config: AccountConfigInput {
-                display_name,
-                color: None,
-                sender_name,
-                use_provider_icon: true,
-                sync_window: None,
-                email_address: email.clone(),
-                provider_id: None,
-                connection: mailx_core::MailConnection::ImapSmtp {
-                    imap: ConnectionConfig {
-                        host: form.imap_host.trim().to_string(),
-                        port: imap_port,
-                        tls: tls_imap,
-                        username: email.clone(),
-                        trusted_certificate: None,
-                    },
-                    smtp: ConnectionConfig {
-                        host: form.smtp_host.trim().to_string(),
-                        port: smtp_port,
-                        tls: tls_smtp,
-                        username: email,
-                        trusted_certificate: None,
-                    },
-                },
-                authentication: AuthenticationInput::Password {
-                    credentials: PasswordAuthenticationInput::Shared {
-                        password: SecretUpdate::Replace {
-                            value: mailx_core::secrets::SecretValue::new(form.password.clone()),
+
+        match form.mode.clone() {
+            AccountFormMode::New => {
+                let request = CreateAccountRequest {
+                    request_id: util::new_id(),
+                    config: AccountConfigInput {
+                        display_name,
+                        color: None,
+                        sender_name,
+                        use_provider_icon: true,
+                        sync_window: None,
+                        email_address: email,
+                        provider_id: None,
+                        connection: MailConnection::ImapSmtp { imap, smtp },
+                        authentication: AuthenticationInput::Password {
+                            credentials: PasswordAuthenticationInput::Shared { password },
                         },
+                        route: RouteInput::Direct,
                     },
-                },
-                route: RouteInput::Direct,
-            },
+                };
+                match core.create_account(request) {
+                    Ok(account) => {
+                        self.add = None;
+                        self.set_status(format!("已添加 {}", account.email_address));
+                        self.reload_all();
+                    }
+                    Err(error) => self.set_add_error(error.message),
+                }
+            }
+            AccountFormMode::Edit {
+                account_id,
+                revision,
+            } => {
+                let request = UpdateConnectionRequest {
+                    account_id: account_id.clone(),
+                    expected_revision: revision,
+                    connection: ConnectionInput {
+                        email_address: email,
+                        provider_id: None,
+                        connection: MailConnection::ImapSmtp { imap, smtp },
+                        authentication: AuthenticationInput::Password {
+                            credentials: PasswordAuthenticationInput::Shared { password },
+                        },
+                        route: RouteInput::Direct,
+                    },
+                    confirm_authoritative_destroy: false,
+                    local_folder_source_policy: LocalFolderSourcePolicy::Reject,
+                };
+                match core.update_account_connection(request) {
+                    Ok(account) => {
+                        let profile = AccountProfileInput {
+                            display_name,
+                            color: account.color.clone(),
+                            sender_name,
+                            use_provider_icon: true,
+                            sync_window: account.sync_window,
+                        };
+                        let profile_request = UpdateProfileRequest {
+                            account_id: account.id,
+                            profile,
+                        };
+                        match core.update_account_profile(profile_request) {
+                            Ok(_) => {
+                                self.add = None;
+                                self.set_status("账号已更新");
+                                self.reload_all();
+                            }
+                            Err(error) => self.set_add_error(error.message),
+                        }
+                    }
+                    Err(error) => self.set_add_error(error.message),
+                }
+            }
+        }
+    }
+
+    /// Removes the account from this device. Mail on the server is untouched.
+    pub fn delete_account(&mut self) {
+        let Some(form) = self.add.clone() else {
+            return;
         };
-        match core.create_account(request) {
-            Ok(account) => {
+        let AccountFormMode::Edit {
+            account_id,
+            revision,
+        } = form.mode
+        else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        let request = RemoveAccountRequest {
+            account_id: account_id.clone(),
+            expected_revision: revision,
+            confirm_authoritative_destroy: false,
+        };
+        match core.remove_account(request) {
+            Ok(_) => {
                 self.add = None;
-                self.set_status(format!("已添加 {}", account.email_address));
+                self.compose = None;
+                if self.account_filter.as_deref() == Some(account_id.as_str()) {
+                    self.account_filter = None;
+                }
+                self.detail = None;
+                self.detail_id = None;
+                self.set_status("账号已从本机移除，服务器上的邮件不受影响");
                 self.reload_all();
             }
             Err(error) => self.set_add_error(error.message),
@@ -686,13 +1120,17 @@ impl App {
 
     // ---------------------------------------------------------------- counts
 
-    /// Unread messages the sidebar badge shows for a view.
+    /// The sidebar badge: unread mail for a mail view, drafts for the drafts view.
     pub fn unread_for(&self, view: View) -> u32 {
+        if view == View::Drafts {
+            return self.drafts.len() as u32;
+        }
         let role = match view {
             View::Inbox | View::Starred | View::Archive => FolderRole::Inbox,
             View::Sent => FolderRole::Sent,
             View::Junk => FolderRole::Junk,
             View::Trash => FolderRole::Trash,
+            View::Drafts => return 0,
         };
         self.folders
             .iter()
@@ -701,9 +1139,12 @@ impl App {
             .sum()
     }
 
-    /// `Some(true)` when the draft view has nothing in it.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        if self.nav.is_drafts() {
+            self.drafts.is_empty()
+        } else {
+            self.rows.is_empty()
+        }
     }
 
     pub fn synced_label(&self) -> Option<String> {
@@ -722,11 +1163,13 @@ impl App {
 
 impl CpuiApp for App {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.drain_notices();
         if let Some(error) = self.fatal.clone() {
             crate::ui::fatal(ui, &error);
             return;
         }
         self.reload_when_dirty(ui);
+        self.tick_autosave(ui);
         crate::ui::render(self, ui);
     }
 }

@@ -1,121 +1,174 @@
-//! The two dialogs: adding an account and writing a message.
+//! The two dialogs: the account form and the composer.
 
-use cpui::{IconName, Ui};
+use std::path::PathBuf;
+
+use cpui::{FileDialog, IconName, Ui};
 
 use crate::app::App;
-use crate::model::AddAccountForm;
+use crate::model::AccountForm;
+use crate::util;
 
-pub const ADD_ACCOUNT: &str = "mailnative-add-account";
+pub const ACCOUNT: &str = "mailnative-account";
 pub const COMPOSE: &str = "mailnative-compose";
+/// The composer's file picker, polled every frame for its result.
+const COMPOSE_FILES: &str = "mailnative-compose-files";
 
-pub fn render_add_account(app: &mut App, ui: &mut Ui<'_>) {
+pub fn render_account(app: &mut App, ui: &mut Ui<'_>) {
     let Some(form) = app.add.clone() else {
         return;
     };
+    // The dialog is opened here rather than by the pane that created the form,
+    // so the frame that creates it is also the frame that shows it.
+    if app.open_add {
+        ui.open_dialog(ACCOUNT);
+        app.open_add = false;
+    } else if !ui.is_dialog_open(ACCOUNT) {
+        app.add = None;
+        return;
+    }
     let mut form = form;
     let mut save = false;
     let mut cancel = false;
+    let mut delete = false;
 
-    let shown = ui
-        .dialog(ADD_ACCOUNT)
-        .title("添加邮箱账号")
-        .children(|ui| {
-            ui.column().w(460).gap(8).children(|ui| {
-                ui.text("收件和发件服务器会自动填入常见邮箱的设置，也可以手动修改。")
-                    .text_sm()
-                    .muted();
-                ui.text("服务商").text_sm().muted();
-                let options = AddAccountForm::preset_labels();
-                let mut current = form.preset;
-                ui.select(&mut current, &options).w_fill();
-                if current != form.preset {
-                    form.apply_preset(current);
-                }
+    let t = ui.theme();
+    let title = form.title();
+    let is_edit = form.is_edit();
+    let shown = ui.dialog(ACCOUNT).title(title).children(|ui| {
+        ui.column().w(460).gap(8).children(|ui| {
+            ui.text("收件和发件服务器会自动填入常见邮箱的设置，也可以手动修改。")
+                .text_sm()
+                .muted();
+            ui.text("服务商").text_sm().muted();
+            let options = AccountForm::preset_labels();
+            let mut current = form.preset;
+            ui.select(&mut current, &options).w_fill();
+            if current != form.preset {
+                form.apply_preset(current);
+            }
 
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text("邮箱地址").text_sm().muted();
-                        ui.text_input(&mut form.email)
-                            .w_fill()
-                            .placeholder("you@example.com");
-                    });
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text("显示名称").text_sm().muted();
-                        ui.text_input(&mut form.display_name)
-                            .w_fill()
-                            .placeholder("可选");
-                    });
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("邮箱地址").text_sm().muted();
+                    ui.text_input(&mut form.email)
+                        .w_fill()
+                        .placeholder("you@example.com");
                 });
-
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text("收件服务器").text_sm().muted();
-                        ui.text_input(&mut form.imap_host)
-                            .w_fill()
-                            .placeholder("imap.example.com");
-                    });
-                    ui.column().w(96).gap(4).children(|ui| {
-                        ui.text("端口").text_sm().muted();
-                        ui.text_input(&mut form.imap_port).w_fill();
-                    });
-                });
-
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text("发件服务器").text_sm().muted();
-                        ui.text_input(&mut form.smtp_host)
-                            .w_fill()
-                            .placeholder("smtp.example.com");
-                    });
-                    ui.column().w(96).gap(4).children(|ui| {
-                        ui.text("端口").text_sm().muted();
-                        ui.text_input(&mut form.smtp_port).w_fill();
-                    });
-                });
-
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text("密码 / 授权码").text_sm().muted();
-                        ui.text_input(&mut form.password).w_fill().password();
-                    });
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text("发件人名称").text_sm().muted();
-                        ui.text_input(&mut form.sender_name)
-                            .w_fill()
-                            .placeholder("可选");
-                    });
-                });
-
-                ui.checkbox(&mut form.starttls, "使用 STARTTLS（常见于 587 端口）");
-
-                if let Some(error) = form.error.clone() {
-                    ui.alert(error).danger();
-                }
-
-                ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("取消").outline().clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .button("添加账号")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .clicked()
-                    {
-                        save = true;
-                    }
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("显示名称").text_sm().muted();
+                    ui.text_input(&mut form.display_name)
+                        .w_fill()
+                        .placeholder("可选");
                 });
             });
+
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("收件服务器").text_sm().muted();
+                    ui.text_input(&mut form.imap_host)
+                        .w_fill()
+                        .placeholder("imap.example.com");
+                });
+                ui.column().w(96).gap(4).children(|ui| {
+                    ui.text("端口").text_sm().muted();
+                    ui.text_input(&mut form.imap_port).w_fill();
+                });
+            });
+
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("发件服务器").text_sm().muted();
+                    ui.text_input(&mut form.smtp_host)
+                        .w_fill()
+                        .placeholder("smtp.example.com");
+                });
+                ui.column().w(96).gap(4).children(|ui| {
+                    ui.text("端口").text_sm().muted();
+                    ui.text_input(&mut form.smtp_port).w_fill();
+                });
+            });
+
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("密码 / 授权码").text_sm().muted();
+                    let hint = if is_edit {
+                        "留空表示不修改"
+                    } else {
+                        "邮箱的密码或授权码"
+                    };
+                    ui.text_input(&mut form.password)
+                        .w_fill()
+                        .password()
+                        .placeholder(hint);
+                });
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("发件人名称").text_sm().muted();
+                    ui.text_input(&mut form.sender_name)
+                        .w_fill()
+                        .placeholder("可选");
+                });
+            });
+
+            ui.checkbox(&mut form.starttls, "使用 STARTTLS（常见于 587 端口）");
+
+            if let Some(error) = form.error.clone() {
+                ui.alert(error).danger();
+            }
+
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if is_edit {
+                    if form.confirm_delete {
+                        ui.text("只删除本机的账号和缓存，服务器上的邮件不受影响。")
+                            .text_sm()
+                            .text_color(t.danger);
+                        if ui.button("确认删除").danger().small().clicked() {
+                            delete = true;
+                        }
+                        if ui.button("保留").outline().small().clicked() {
+                            form.confirm_delete = false;
+                        }
+                    } else if ui
+                        .button("删除账号")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .clicked()
+                    {
+                        form.confirm_delete = true;
+                    }
+                }
+                ui.spacer();
+                if ui.button("取消").outline().clicked() {
+                    cancel = true;
+                }
+                if ui
+                    .button(if is_edit { "保存" } else { "添加账号" })
+                    .primary()
+                    .icon(if is_edit { IconName::Check } else { IconName::Plus })
+                    .clicked()
+                {
+                    save = true;
+                }
+            });
         });
+    });
 
     if shown.is_none() || cancel {
         app.add = None;
-        ui.close_dialog(ADD_ACCOUNT);
+        ui.close_dialog(ACCOUNT);
         return;
     }
     app.add = Some(form);
-    if save {
-        app.create_account();
+    if delete {
+        app.delete_account();
+        if app.add.is_none() {
+            ui.close_dialog(ACCOUNT);
+        }
+    } else if save {
+        app.save_account();
+        if app.add.is_none() {
+            ui.close_dialog(ACCOUNT);
+        }
     }
 }
 
@@ -123,9 +176,21 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
     let Some(form) = app.compose.clone() else {
         return;
     };
+    if app.open_compose {
+        ui.open_dialog(COMPOSE);
+        app.open_compose = false;
+    } else if !ui.is_dialog_open(COMPOSE) {
+        app.cancel_compose();
+        return;
+    }
     let mut form = form;
     let mut send = false;
     let mut cancel = false;
+    let mut edited = false;
+    let mut attach_paths: Vec<PathBuf> = Vec::new();
+    let mut remove: Option<String> = None;
+
+    let t = ui.theme();
     let account_name = app
         .accounts
         .iter()
@@ -138,59 +203,144 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
             }
         })
         .unwrap_or_else(|| form.account_id.clone());
+    let before = (
+        form.to.clone(),
+        form.cc.clone(),
+        form.subject.clone(),
+        form.body.clone(),
+    );
+    let attachments = form.attachments.clone();
+    let saved_label = if form.dirty {
+        "未保存的修改"
+    } else if form.save_failed {
+        "上次保存失败"
+    } else {
+        "已保存到草稿"
+    };
+    let allowance = format!(
+        "{} 个附件，共 {} / {}",
+        attachments.len(),
+        util::format_size(attachments.iter().map(|part| part.size).sum()),
+        util::format_size(form.max_total_bytes)
+    );
 
-    let shown = ui
-        .dialog(COMPOSE)
-        .title("写邮件")
-        .children(|ui| {
-            ui.column().w(620).gap(6).children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text("发件账号").text_sm().muted();
-                    ui.text(account_name).text_sm();
-                });
-                ui.text_input(&mut form.to)
-                    .w_fill()
-                    .placeholder("收件人，多个地址用逗号分隔");
-                ui.text_input(&mut form.cc)
-                    .w_fill()
-                    .placeholder("抄送（可选）");
-                ui.text_input(&mut form.subject)
-                    .w_fill()
-                    .placeholder("主题");
-                let before = form.body.clone();
-                ui.textarea(&mut form.body)
-                    .w_fill()
-                    .h(240)
-                    .placeholder("正文");
-                if form.body != before {
-                    form.body_dirty = true;
+    let shown = ui.dialog(COMPOSE).title("写邮件").children(|ui| {
+        ui.column().w(640).gap(6).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text("发件账号").text_sm().muted();
+                ui.text(account_name).text_sm();
+                ui.spacer();
+                ui.text(saved_label).text_sm().muted();
+            });
+            ui.text_input(&mut form.to)
+                .w_fill()
+                .placeholder("收件人，多个地址用逗号分隔");
+            ui.text_input(&mut form.cc)
+                .w_fill()
+                .placeholder("抄送（可选）");
+            ui.text_input(&mut form.subject)
+                .w_fill()
+                .placeholder("主题");
+            let body_before = form.body.clone();
+            ui.textarea(&mut form.body)
+                .w_fill()
+                .h(240)
+                .placeholder("正文");
+            if form.body != body_before {
+                form.body_dirty = true;
+            }
+
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                if ui
+                    .button("添加附件")
+                    .outline()
+                    .small()
+                    .icon(IconName::Paperclip)
+                    .clicked()
+                {
+                    ui.show_file_dialog(COMPOSE_FILES, FileDialog::open_files());
                 }
-                if let Some(error) = form.error.clone() {
-                    ui.alert(error).danger();
+                ui.text(allowance).text_sm().muted();
+            });
+            if let Some(paths) = ui.file_dialog_result(COMPOSE_FILES) {
+                attach_paths.extend_from_slice(paths);
+            }
+            for part in &attachments {
+                if part.inline {
+                    continue;
                 }
-                ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("取消").outline().clicked() {
-                        cancel = true;
-                    }
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    ui.icon(IconName::Paperclip)
+                        .size(12)
+                        .text_color(t.muted_foreground);
+                    ui.text(part.file_name.clone()).text_sm();
+                    ui.text(util::format_size(part.size)).text_sm().muted();
+                    ui.spacer();
                     if ui
-                        .button("发送")
-                        .primary()
-                        .icon(IconName::Send)
+                        .button("移除")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .icon_only()
                         .clicked()
                     {
-                        send = true;
+                        remove = Some(part.id.clone());
                     }
                 });
+            }
+
+            if let Some(error) = form.error.clone() {
+                ui.alert(error).danger();
+            }
+
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("关闭").outline().clicked() {
+                    cancel = true;
+                }
+                if ui
+                    .button("发送")
+                    .primary()
+                    .icon(IconName::Send)
+                    .clicked()
+                {
+                    send = true;
+                }
             });
         });
+    });
+
+    let after = (
+        form.to.clone(),
+        form.cc.clone(),
+        form.subject.clone(),
+        form.body.clone(),
+    );
+    if before != after {
+        edited = true;
+    }
 
     if shown.is_none() || cancel {
-        app.compose = None;
+        app.cancel_compose();
         ui.close_dialog(COMPOSE);
         return;
     }
     app.compose = Some(form);
+    if edited {
+        app.last_edit = Some(std::time::Instant::now());
+        if let Some(form) = app.compose.as_mut() {
+            form.dirty = true;
+        }
+    }
+    if let Some(attachment_id) = remove {
+        app.remove_attachment(&attachment_id);
+    }
+    if !attach_paths.is_empty() {
+        app.add_attachments(attach_paths);
+    }
     if send {
         app.send_compose();
+        if app.compose.is_none() {
+            ui.close_dialog(COMPOSE);
+        }
     }
 }

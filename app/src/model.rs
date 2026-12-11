@@ -1,7 +1,8 @@
-//! Screen state that is not the engine's: which list is open, and the two
-//! forms the user fills in.
+//! Screen state that is not the engine's: which list is open, and the forms
+//! the user fills in.
 
 use cpui::IconName;
+use mailx_core::DraftAttachmentSummary;
 
 /// The built-in views. A specific server folder is not one of them; it is a
 /// [`Nav::Folder`] instead.
@@ -10,16 +11,18 @@ pub enum View {
     Inbox,
     Starred,
     Sent,
+    Drafts,
     Archive,
     Junk,
     Trash,
 }
 
 impl View {
-    pub const ALL: [View; 6] = [
+    pub const ALL: [View; 7] = [
         View::Inbox,
         View::Starred,
         View::Sent,
+        View::Drafts,
         View::Archive,
         View::Junk,
         View::Trash,
@@ -30,6 +33,7 @@ impl View {
             View::Inbox => "收件箱",
             View::Starred => "已加星标",
             View::Sent => "已发送",
+            View::Drafts => "草稿",
             View::Archive => "归档",
             View::Junk => "垃圾邮件",
             View::Trash => "废纸篓",
@@ -41,6 +45,7 @@ impl View {
             View::Inbox => IconName::Inbox,
             View::Starred => IconName::Star,
             View::Sent => IconName::Send,
+            View::Drafts => IconName::FileText,
             View::Archive => IconName::Archive,
             View::Junk => IconName::Ban,
             View::Trash => IconName::Trash,
@@ -62,9 +67,28 @@ impl Default for Nav {
     }
 }
 
+impl Nav {
+    /// Whether the list shows local drafts instead of synced mail.
+    pub fn is_drafts(&self) -> bool {
+        matches!(self, Nav::View(View::Drafts))
+    }
+
+    /// Whether the list shows the trash.
+    pub fn is_trash(&self) -> bool {
+        matches!(self, Nav::View(View::Trash))
+    }
+}
+
 /// A one-line result of the last action.
 #[derive(Clone, Debug)]
 pub struct Status {
+    pub text: String,
+    pub error: bool,
+}
+
+/// Something a background task reports back to the window.
+#[derive(Clone, Debug)]
+pub struct Notice {
     pub text: String,
     pub error: bool,
 }
@@ -77,7 +101,7 @@ pub struct Preset {
     pub imap_port: u16,
     pub smtp_host: &'static str,
     pub smtp_port: u16,
-    /// SMTP 465 and IMAP 993 are implicit TLS; 587 uses STARTTLS.
+    /// SMTP 587 usually wants STARTTLS; 465 and 993 are implicit TLS.
     pub starttls: bool,
 }
 
@@ -132,9 +156,21 @@ pub const PRESETS: [Preset; 6] = [
     },
 ];
 
-/// The "add account" dialog.
+/// Whether the account form adds an account or edits one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountFormMode {
+    New,
+    /// The connection is versioned: an edit must present the revision it saw.
+    Edit {
+        account_id: String,
+        revision: u32,
+    },
+}
+
+/// The "add account" / "account settings" dialog.
 #[derive(Clone, Debug)]
-pub struct AddAccountForm {
+pub struct AccountForm {
+    pub mode: AccountFormMode,
     pub email: String,
     pub display_name: String,
     pub sender_name: String,
@@ -146,14 +182,15 @@ pub struct AddAccountForm {
     pub smtp_port: String,
     pub starttls: bool,
     pub error: Option<String>,
-    /// Set while the engine is saving the account.
-    pub busy: bool,
+    /// The delete button was pressed once and asks for a second one.
+    pub confirm_delete: bool,
 }
 
-impl Default for AddAccountForm {
+impl Default for AccountForm {
     fn default() -> Self {
         let preset = &PRESETS[0];
-        AddAccountForm {
+        AccountForm {
+            mode: AccountFormMode::New,
             email: String::new(),
             display_name: String::new(),
             sender_name: String::new(),
@@ -165,12 +202,24 @@ impl Default for AddAccountForm {
             smtp_port: preset.smtp_port.to_string(),
             starttls: preset.starttls,
             error: None,
-            busy: false,
+            confirm_delete: false,
         }
     }
 }
 
-impl AddAccountForm {
+impl AccountForm {
+    pub fn is_edit(&self) -> bool {
+        matches!(self.mode, AccountFormMode::Edit { .. })
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.is_edit() {
+            "账号设置"
+        } else {
+            "添加邮箱账号"
+        }
+    }
+
     pub fn apply_preset(&mut self, index: usize) {
         let Some(preset) = PRESETS.get(index) else {
             return;
@@ -192,10 +241,11 @@ impl AddAccountForm {
     }
 }
 
-/// The composer window's state, whether it is a new message or a reply.
+/// The composer's state: a new message, a reply or a saved draft.
 #[derive(Clone, Debug, Default)]
 pub struct ComposeForm {
-    /// Set for a reply: the engine already holds this draft.
+    /// The engine's draft. A new message gets one when the composer opens, so
+    /// edits and attachments have somewhere to live before it is sent.
     pub draft_id: Option<String>,
     pub revision: u32,
     pub account_id: String,
@@ -203,9 +253,17 @@ pub struct ComposeForm {
     pub cc: String,
     pub subject: String,
     pub body: String,
-    /// The engine's own HTML for a reply, kept verbatim until the user edits
-    /// the text so that quotes and formatting survive sending.
+    /// The engine's own HTML for a reply or a saved draft, kept verbatim until
+    /// the user edits the text so that quotes and formatting survive sending.
     pub original_html: Option<String>,
     pub body_dirty: bool,
+    pub attachments: Vec<DraftAttachmentSummary>,
+    /// What the account may still carry.
+    pub max_total_bytes: u64,
+    pub max_count: u32,
     pub error: Option<String>,
+    /// Fields changed since the last save.
+    pub dirty: bool,
+    /// The last save failed; the next edit retries.
+    pub save_failed: bool,
 }
