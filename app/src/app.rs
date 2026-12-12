@@ -843,6 +843,7 @@ impl App {
             max_total_bytes: policy.max_total_bytes,
             max_count: policy.max_count,
             error: None,
+            schedule: String::new(),
             dirty: false,
             save_failed: false,
         });
