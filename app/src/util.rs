@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use chrono::Datelike;
+use chrono::{Datelike, TimeZone};
 use mailx_core::MailAddress;
 
 /// Where the engine keeps its SQLite profile, bodies and caches.
@@ -183,4 +183,20 @@ pub fn save_appearance(appearance: cpui::Appearance) {
         cpui::Appearance::System => "system",
     };
     let _ = std::fs::write(appearance_file(), text);
+}
+
+/// Reads a local time the user typed and returns it as an RFC 3339 UTC stamp.
+pub fn parse_schedule(input: &str) -> Result<String, String> {
+    let text = input.trim();
+    let naive = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(text, "%Y/%m/%d %H:%M"))
+        .map_err(|_| "时间格式应为 2026-01-31 09:30".to_string())?;
+    let local = chrono::Local
+        .from_local_datetime(&naive)
+        .single()
+        .ok_or_else(|| "这个时间在本地时区不存在".to_string())?;
+    if local <= chrono::Local::now() {
+        return Err("请选择一个将来的时间".to_string());
+    }
+    Ok(local.with_timezone(&chrono::Utc).to_rfc3339())
 }

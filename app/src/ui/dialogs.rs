@@ -10,6 +10,8 @@ use crate::util;
 
 pub const ACCOUNT: &str = "mailnative-account";
 pub const FOLDER: &str = "mailnative-folder";
+pub const SETTINGS: &str = "mailnative-settings";
+pub const SIGNATURE: &str = "mailnative-signature";
 pub const COMPOSE: &str = "mailnative-compose";
 /// The composer's file picker, polled every frame for its result.
 const COMPOSE_FILES: &str = "mailnative-compose-files";
@@ -291,6 +293,14 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
             ui.text_input(&mut form.cc)
                 .w_fill()
                 .placeholder("抄送（可选）");
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text("定时发送").text_sm().muted();
+                ui.text_input(&mut form.schedule)
+                    .small()
+                    .w(200)
+                    .placeholder("留空立即发送，如 2026-01-31 09:30");
+                ui.text("按本机时区").text_sm().muted();
+            });
             ui.text_input(&mut form.subject)
                 .w_fill()
                 .placeholder("主题");
@@ -445,6 +455,177 @@ pub fn render_folder(app: &mut App, ui: &mut Ui<'_>) {
         app.save_folder();
         if app.folder_form.is_none() {
             ui.close_dialog(FOLDER);
+        }
+    }
+}
+
+pub fn render_settings(app: &mut App, ui: &mut Ui<'_>) {
+    if app.open_settings {
+        ui.open_dialog(SETTINGS);
+        app.open_settings = false;
+    } else if !ui.is_dialog_open(SETTINGS) {
+        return;
+    }
+    let t = ui.theme();
+    let signatures = app.signatures.clone();
+    let mut create = false;
+    let mut edit: Option<mailx_core::Signature> = None;
+    let mut make_default: Option<Option<String>> = None;
+    let mut ask_delete: Option<String> = None;
+    let mut delete: Option<String> = None;
+    let mut close = false;
+
+    let shown = ui.dialog(SETTINGS).title("设置").children(|ui| {
+        ui.column().w(520).gap(8).children(|ui| {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text("签名").font_medium();
+                ui.text("写信时会自动带上默认签名").text_sm().muted();
+                ui.spacer();
+                if ui
+                    .button("新建签名")
+                    .primary()
+                    .small()
+                    .icon(IconName::Plus)
+                    .clicked()
+                {
+                    create = true;
+                }
+            });
+            if signatures.is_empty() {
+                ui.text("还没有签名。").text_sm().muted();
+            }
+            for signature in &signatures {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .gap(8)
+                    .p(8)
+                    .bg(t.muted)
+                    .rounded(6)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(2).children(|ui| {
+                            ui.row().gap(6).items_center().children(|ui| {
+                                ui.text(signature.name.clone()).font_medium();
+                                if signature.is_default {
+                                    ui.badge("默认").tone(cpui::Tone::Accent);
+                                }
+                            });
+                            ui.text(signature.body_text.replace('\n', " "))
+                                .text_sm()
+                                .muted()
+                                .line_clamp(1);
+                        });
+                        if !signature.is_default
+                            && ui.button("设为默认").small().outline().clicked()
+                        {
+                            make_default = Some(Some(signature.id.clone()));
+                        }
+                        if ui.button("编辑").small().ghost().clicked() {
+                            edit = Some(signature.clone());
+                        }
+                        if app.delete_signature_confirm.as_deref() == Some(signature.id.as_str()) {
+                            if ui.button("确认删除").small().danger().clicked() {
+                                delete = Some(signature.id.clone());
+                            }
+                        } else if ui
+                            .button("删除")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .icon_only()
+                            .clicked()
+                        {
+                            ask_delete = Some(signature.id.clone());
+                        }
+                    });
+            }
+            if !signatures.iter().any(|signature| signature.is_default) {
+                ui.text("没有默认签名，新邮件不会带签名。").text_sm().muted();
+            } else if ui.button("清除默认签名").small().ghost().clicked() {
+                make_default = Some(None);
+            }
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("关闭").outline().clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+
+    if shown.is_none() || close {
+        ui.close_dialog(SETTINGS);
+        app.delete_signature_confirm = None;
+        return;
+    }
+    if let Some(id) = ask_delete {
+        app.delete_signature_confirm = Some(id);
+    }
+    if let Some(id) = delete {
+        app.delete_signature(&id);
+    }
+    if let Some(choice) = make_default {
+        app.make_default_signature(choice);
+    }
+    if let Some(signature) = edit {
+        app.open_signature_editor(Some(&signature));
+    }
+    if create {
+        app.open_signature_editor(None);
+    }
+}
+
+pub fn render_signature(app: &mut App, ui: &mut Ui<'_>) {
+    let Some(form) = app.signature_form.clone() else {
+        if ui.is_dialog_open(SIGNATURE) {
+            ui.close_dialog(SIGNATURE);
+        }
+        return;
+    };
+    if app.open_signature {
+        ui.open_dialog(SIGNATURE);
+        app.open_signature = false;
+    } else if !ui.is_dialog_open(SIGNATURE) {
+        app.signature_form = None;
+        return;
+    }
+    let mut form = form;
+    let mut save = false;
+    let mut cancel = false;
+    let title = form.title();
+    let shown = ui.dialog(SIGNATURE).title(title).children(|ui| {
+        ui.column().w(460).gap(8).children(|ui| {
+            ui.text("名称").text_sm().muted();
+            ui.text_input(&mut form.name)
+                .w_fill()
+                .placeholder("例如：工作签名");
+            ui.text("内容").text_sm().muted();
+            ui.textarea(&mut form.body)
+                .w_fill()
+                .h(160)
+                .placeholder("两行以内比较合适");
+            if let Some(error) = form.error.clone() {
+                ui.alert(error).danger();
+            }
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").outline().clicked() {
+                    cancel = true;
+                }
+                if ui.button("保存").primary().clicked() {
+                    save = true;
+                }
+            });
+        });
+    });
+    if shown.is_none() || cancel {
+        app.signature_form = None;
+        ui.close_dialog(SIGNATURE);
+        return;
+    }
+    app.signature_form = Some(form);
+    if save {
+        app.save_signature();
+        if app.signature_form.is_none() {
+            ui.close_dialog(SIGNATURE);
         }
     }
 }

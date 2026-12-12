@@ -23,6 +23,8 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     dialogs::render_account(app, ui);
     dialogs::render_compose(app, ui);
     dialogs::render_folder(app, ui);
+    dialogs::render_settings(app, ui);
+    dialogs::render_signature(app, ui);
     confirm_permanent_delete(app, ui);
     confirm_empty_trash(app, ui);
     confirm_delete_folder(app, ui);

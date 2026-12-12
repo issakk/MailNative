@@ -13,12 +13,14 @@ use mailx_core::{
     DraftKind, DraftSummary, EmailDetail, EmailListQuery, EmailSummary, Folder, FolderRole,
     LocalFolderSourcePolicy, MailConnection, MailxCore, MessageFlag, PasswordAuthenticationInput,
     PreviewState, QueueSendRequest, RemoveAccountRequest, RemoveAttachmentRequest, RouteInput,
-    SecretUpdate, TlsMode, UpdateConnectionRequest, UpdateDraftRequest, UpdateProfileRequest,
+    SaveSignatureRequest, SecretUpdate, SetDefaultSignatureRequest, Signature, SignatureEditorMode,
+    TlsMode, UpdateConnectionRequest, UpdateDraftRequest, UpdateProfileRequest,
 };
 
 use crate::host::Host;
 use crate::model::{
-    AccountForm, AccountFormMode, ComposeForm, FolderForm, FolderMode, Nav, Notice, Status, View,
+    AccountForm, AccountFormMode, ComposeForm, FolderForm, FolderMode, Nav, Notice, SignatureForm,
+    Status, View,
 };
 use crate::util;
 
@@ -86,6 +88,11 @@ pub struct App {
     pub add: Option<AccountForm>,
     pub compose: Option<ComposeForm>,
     pub folder_form: Option<FolderForm>,
+    /// Saved signatures, newest configuration from the engine.
+    pub signatures: Vec<Signature>,
+    pub signature_form: Option<SignatureForm>,
+    /// One signature in the settings dialog is waiting for the second press.
+    pub delete_signature_confirm: Option<String>,
     /// A local folder waiting for the second press that deletes it.
     pub delete_folder: Option<(String, String)>,
     /// Light, dark or the system's appearance.
@@ -98,6 +105,8 @@ pub struct App {
     pub open_add: bool,
     pub open_compose: bool,
     pub open_folder: bool,
+    pub open_settings: bool,
+    pub open_signature: bool,
 }
 
 impl App {
@@ -989,6 +998,18 @@ impl App {
             self.set_compose_error("请填写收件人地址");
             return;
         }
+        let scheduled_at = if form.schedule.trim().is_empty() {
+            None
+        } else {
+            match util::parse_schedule(&form.schedule) {
+                Ok(stamp) => Some(stamp),
+                Err(message) => {
+                    self.set_compose_error(message);
+                    return;
+                }
+            }
+        };
+        let scheduled = scheduled_at.is_some();
         if !self.save_compose_draft() {
             return;
         }
@@ -1007,16 +1028,24 @@ impl App {
                 draft_id,
                 expected_revision: revision,
                 client_mutation_id: util::new_id(),
-                scheduled_at: None,
+                scheduled_at,
             },
             UNDO_SEND_SECONDS,
         );
         match queued {
             Ok(item) => {
-                self.pending_send = Some((item.id, Instant::now()));
+                self.pending_send = if scheduled {
+                    None
+                } else {
+                    Some((item.id, Instant::now()))
+                };
                 self.compose = None;
                 self.last_edit = None;
-                self.set_status(format!("已加入发送队列，{UNDO_SEND_SECONDS} 秒内可以撤销"));
+                if scheduled {
+                    self.set_status("已排入发送队列，会在指定时间发出");
+                } else {
+                    self.set_status(format!("已加入发送队列，{UNDO_SEND_SECONDS} 秒内可以撤销"));
+                }
                 self.reload_drafts();
                 self.reload_rows();
             }
@@ -1477,6 +1506,103 @@ impl App {
 
     fn set_folder_error(&mut self, message: impl Into<String>) {
         if let Some(form) = self.folder_form.as_mut() {
+            form.error = Some(message.into());
+        }
+    }
+
+    // ------------------------------------------------------------ signatures
+
+    /// Opens the settings dialog, loading the signatures the engine holds.
+    pub fn open_settings(&mut self) {
+        self.reload_signatures();
+        self.open_settings = true;
+    }
+
+    pub fn reload_signatures(&mut self) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        if let Ok(state) = core.signatures_state() {
+            self.signatures = state.signatures;
+        }
+    }
+
+    pub fn open_signature_editor(&mut self, signature: Option<&Signature>) {
+        self.signature_form = Some(match signature {
+            Some(signature) => SignatureForm::edit(
+                signature.id.clone(),
+                signature.name.clone(),
+                signature.body_text.clone(),
+            ),
+            None => SignatureForm::new(),
+        });
+        self.open_signature = true;
+    }
+
+    /// Creates or updates a signature from plain text.
+    pub fn save_signature(&mut self) {
+        let Some(form) = self.signature_form.clone() else {
+            return;
+        };
+        let name = form.name.trim().to_string();
+        if name.is_empty() {
+            self.set_signature_error("请填写签名名称");
+            return;
+        }
+        let Some(core) = self.core() else {
+            return;
+        };
+        let request = SaveSignatureRequest {
+            id: form.id.clone(),
+            name,
+            body_html: util::text_to_html(&form.body),
+            editor_mode: Some(SignatureEditorMode::Visual),
+            staged_images: Vec::new(),
+        };
+        match core.save_signature(request) {
+            Ok(state) => {
+                self.signatures = state.signatures;
+                self.signature_form = None;
+                self.set_status("签名已保存");
+            }
+            Err(error) => self.set_signature_error(error.message),
+        }
+    }
+
+    pub fn delete_signature(&mut self, id: &str) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.delete_signature(id) {
+            Ok(state) => {
+                self.signatures = state.signatures;
+                self.delete_signature_confirm = None;
+                if self.signature_form.as_ref().and_then(|form| form.id.as_deref()) == Some(id) {
+                    self.signature_form = None;
+                }
+                self.set_status("签名已删除");
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    /// Makes one signature the account-wide default, or clears the default.
+    pub fn make_default_signature(&mut self, id: Option<String>) {
+        let Some(core) = self.core() else {
+            return;
+        };
+        let request = SetDefaultSignatureRequest { signature_id: id };
+        match core.set_default_signature(request) {
+            Ok(state) => {
+                self.signatures = state.signatures;
+                self.set_status("默认签名已更新");
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn set_signature_error(&mut self, message: impl Into<String>) {
+        if let Some(form) = self.signature_form.as_mut() {
             form.error = Some(message.into());
         }
     }

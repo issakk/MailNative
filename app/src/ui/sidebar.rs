@@ -16,6 +16,7 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let mut rename_folder: Option<(String, String)> = None;
     let mut delete_folder: Option<(String, String)> = None;
     let mut cycle_theme = false;
+    let mut open_signatures = false;
 
     ui.column()
         .w(240)
@@ -115,6 +116,16 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
             {
                 cycle_theme = true;
             }
+            if ui
+                .button("签名")
+                .ghost()
+                .small()
+                .w_fill()
+                .icon(IconName::Edit)
+                .clicked()
+            {
+                open_signatures = true;
+            }
             ui.row().w_fill().gap(4).children(|ui| {
                 if ui
                     .button("添加账号")
@@ -166,5 +177,8 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     }
     if cycle_theme {
         app.cycle_appearance();
+    }
+    if open_signatures {
+        app.open_settings();
     }
 }

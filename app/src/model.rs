@@ -262,6 +262,8 @@ pub struct ComposeForm {
     pub max_total_bytes: u64,
     pub max_count: u32,
     pub error: Option<String>,
+    /// A local time for scheduled sending, empty for "now".
+    pub schedule: String,
     /// Fields changed since the last save.
     pub dirty: bool,
     /// The last save failed; the next edit retries.
@@ -304,6 +306,44 @@ impl FolderForm {
         match self.mode {
             FolderMode::New => "新建文件夹",
             FolderMode::Rename { .. } => "重命名文件夹",
+        }
+    }
+}
+
+/// The signature editor.
+#[derive(Clone, Debug)]
+pub struct SignatureForm {
+    /// `None` creates a new signature.
+    pub id: Option<String>,
+    pub name: String,
+    pub body: String,
+    pub error: Option<String>,
+}
+
+impl SignatureForm {
+    pub fn new() -> SignatureForm {
+        SignatureForm {
+            id: None,
+            name: String::new(),
+            body: String::new(),
+            error: None,
+        }
+    }
+
+    pub fn edit(id: String, name: String, body: String) -> SignatureForm {
+        SignatureForm {
+            id: Some(id),
+            name,
+            body,
+            error: None,
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.id.is_some() {
+            "编辑签名"
+        } else {
+            "新建签名"
         }
     }
 }
