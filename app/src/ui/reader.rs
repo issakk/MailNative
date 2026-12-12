@@ -41,6 +41,8 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let mut save: Option<(String, PathBuf)> = None;
     let mut move_to: Option<String> = None;
     let mut open_url: Option<String> = None;
+    let mut open_thread: Option<String> = None;
+    let thread = app.thread.clone();
     let summary = &detail.summary;
     let email_id = summary.id.clone();
     let starred = summary.is_starred;
@@ -158,6 +160,41 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
             ui.separator();
 
             ui.scroll().w_fill().h_fill().p(20).gap(8).children(|ui| {
+                if thread.len() > 1 {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(format!("同一会话共 {} 封邮件", thread.len()))
+                            .text_sm()
+                            .muted();
+                        for item in &thread {
+                            if item.id == email_id {
+                                continue;
+                            }
+                            let who = util::sender_label(&item.from);
+                            let sent = util::format_when(&item.received_at);
+                            let (_, row) = ui
+                                .row()
+                                .w_fill()
+                                .items_center()
+                                .gap(8)
+                                .px(8)
+                                .py(6)
+                                .bg(t.muted)
+                                .rounded(t.radius)
+                                .children_with_response(|ui| {
+                                    ui.text(who).text_sm().truncate();
+                                    ui.spacer();
+                                    ui.text(sent).text_sm().muted();
+                                });
+                            if row.clicked() {
+                                open_thread = Some(item.id.clone());
+                            }
+                            if row.hovered() {
+                                ui.set_cursor(cpui::CursorIcon::Pointer);
+                            }
+                        }
+                    });
+                    ui.separator();
+                }
                 ui.text(subject).text_size(20.0).font_semibold();
                 ui.column().gap(2).children(|ui| {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -185,20 +222,18 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                     };
                     ui.text(hint).muted();
                 } else {
-                    for paragraph in &paragraphs {
-                        let clicked = ui
-                            .rich_text(|runs| {
-                                for (is_link, piece) in split_links(paragraph) {
-                                    if is_link {
-                                        runs.link(piece.clone(), piece);
-                                    } else {
-                                        runs.text(piece);
-                                    }
+                    for (is_quote, paragraph) in &paragraphs {
+                        let runs = ui.rich_text(|runs| {
+                            for (is_link, piece) in split_links(paragraph) {
+                                if is_link {
+                                    runs.link(piece.clone(), piece);
+                                } else {
+                                    runs.text(piece);
                                 }
-                            })
-                            .selectable()
-                            .clicked_key();
-                        if let Some(url) = clicked {
+                            }
+                        });
+                        let runs = if *is_quote { runs.text_sm().muted() } else { runs };
+                        if let Some(url) = runs.selectable().clicked_key() {
                             open_url = Some(url);
                         }
                     }
@@ -266,6 +301,9 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     }
     if let Some(folder_id) = move_to {
         app.move_email(&id, &folder_id);
+    }
+    if let Some(other) = open_thread {
+        app.open_email(other);
     }
     if let Some(url) = open_url {
         util::open_external(&url);
@@ -335,7 +373,7 @@ fn join(addresses: &[mailx_core::MailAddress]) -> String {
 
 /// Groups the engine's plain-text projection into paragraphs: a blank line
 /// starts a new one, and the hard wraps mail clients insert are joined.
-fn body_paragraphs(detail: &EmailDetail) -> Vec<String> {
+fn body_paragraphs(detail: &EmailDetail) -> Vec<(bool, String)> {
     let Some(body) = detail.body.as_ref() else {
         return Vec::new();
     };
@@ -344,24 +382,27 @@ fn body_paragraphs(detail: &EmailDetail) -> Vec<String> {
     };
     let mut paragraphs = Vec::new();
     let mut current: Vec<&str> = Vec::new();
+    let mut quoted = false;
     for line in text.split('\n') {
         let line = line.trim_end_matches('\r');
         if line.trim().is_empty() {
             if !current.is_empty() {
-                paragraphs.push(current.join(" "));
+                paragraphs.push((quoted, current.join(" ")));
                 current.clear();
             }
             continue;
         }
         // A quoted block starts its own paragraph, so the quote bar stays together.
-        if line.trim_start().starts_with('>') && !current.is_empty() {
-            paragraphs.push(current.join(" "));
+        let is_quote = line.trim_start().starts_with('>');
+        if !current.is_empty() && is_quote != quoted {
+            paragraphs.push((quoted, current.join(" ")));
             current.clear();
         }
+        quoted = is_quote;
         current.push(line);
     }
     if !current.is_empty() {
-        paragraphs.push(current.join(" "));
+        paragraphs.push((quoted, current.join(" ")));
     }
     paragraphs
 }

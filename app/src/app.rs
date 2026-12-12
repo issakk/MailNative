@@ -57,6 +57,8 @@ pub struct App {
 
     pub detail: Option<EmailDetail>,
     pub detail_id: Option<String>,
+    /// The other messages of the open conversation, oldest first.
+    pub thread: Vec<EmailSummary>,
     /// Messages ticked in the list, by id.
     pub selection: BTreeSet<String>,
     /// Messages waiting for the second press that deletes them for good.
@@ -219,6 +221,7 @@ impl App {
             self.rows.clear();
             self.detail = None;
             self.detail_id = None;
+            self.thread.clear();
             return;
         }
         let query = self.query();
@@ -236,6 +239,7 @@ impl App {
         {
             self.detail = None;
             self.detail_id = None;
+            self.thread.clear();
         }
         // Ask for the one-line excerpts of rows that do not have one yet.
         let awaiting: Vec<String> = self
@@ -298,6 +302,7 @@ impl App {
         self.selection.clear();
         self.detail = None;
         self.detail_id = None;
+        self.thread.clear();
         self.reload_rows();
     }
 
@@ -355,6 +360,10 @@ impl App {
                 let state = detail.summary.body_state;
                 self.detail_id = Some(email_id.clone());
                 self.detail = Some(detail);
+                self.thread = core
+                    .mail_conversation(&email_id)
+                    .map(|page| page.messages)
+                    .unwrap_or_default();
                 self.mark_read(&email_id);
                 if state != BodyState::Ready {
                     self.request_body(email_id);
@@ -542,6 +551,7 @@ impl App {
                 self.selection.clear();
                 self.detail = None;
                 self.detail_id = None;
+                self.thread.clear();
                 self.reload_folders();
                 self.reload_rows();
             }
@@ -569,6 +579,7 @@ impl App {
                 self.selection.clear();
                 self.detail = None;
                 self.detail_id = None;
+                self.thread.clear();
                 self.reload_folders();
                 self.reload_rows();
             }
@@ -610,6 +621,7 @@ impl App {
                 self.selection.clear();
                 self.detail = None;
                 self.detail_id = None;
+                self.thread.clear();
                 self.reload_folders();
                 self.reload_rows();
             }
@@ -695,6 +707,7 @@ impl App {
                 self.set_status(format!("已永久删除 {} 封邮件", ids.len()));
                 self.detail = None;
                 self.detail_id = None;
+                self.thread.clear();
                 self.reload_folders();
                 self.reload_rows();
             }
@@ -706,6 +719,7 @@ impl App {
         if self.detail_id.as_deref() == Some(email_id) {
             self.detail = None;
             self.detail_id = None;
+            self.thread.clear();
         }
         self.reload_folders();
         self.reload_rows();
@@ -1356,6 +1370,7 @@ impl App {
                 }
                 self.detail = None;
                 self.detail_id = None;
+                self.thread.clear();
                 self.set_status("账号已从本机移除，服务器上的邮件不受影响");
                 self.reload_all();
             }
