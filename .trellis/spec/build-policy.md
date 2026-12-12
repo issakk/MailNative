@@ -25,3 +25,9 @@ Status: 生效中（用户确认 2026-12）
 - 无缓存时约 10 分钟；有 `Swatinem/rust-cache` 缓存后约 3 分钟。
 - 只推文档不会触发构建：工作流对 `**/*.md`、`.trellis/**`、`.agents/**`、`.pi/**` 配了 `paths-ignore`。
 - vendor 漏拷外部资源会在 `mailx-core` 编译期报 `couldn't read core\src\../../locales/...`（见 `mailx-core-vendor.md`）。
+
+## CI 常见报错与对应做法
+
+- **E0063 missing field**：给结构体加了字段，但某处用完整字面量构造。加字段后先 `grep -n "StructName {" app/src` 把所有显式字面量补上（`..Default::default()` 的地方不用）。
+- **E0499 cannot borrow `*ui` as mutable more than once**：把 `Element` 绑定到变量，或在一行里 `ui.xxx().bg(ui.theme().muted)`。前者用 `.when(...)` 链式，后者在函数开头 `let t = ui.theme();`。
+- **couldn't read .../locales/...**：vendor `mailx-core` 时漏拷仓库根的 `locales/{en,zh-CN}/{notifications,composeTemplates}.json`。
