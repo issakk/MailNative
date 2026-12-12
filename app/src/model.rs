@@ -267,3 +267,43 @@ pub struct ComposeForm {
     /// The last save failed; the next edit retries.
     pub save_failed: bool,
 }
+
+/// Whether the folder dialog creates a folder or renames one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderMode {
+    New,
+    Rename { folder_id: String },
+}
+
+/// The "new folder" / "rename folder" dialog.
+#[derive(Clone, Debug)]
+pub struct FolderForm {
+    pub mode: FolderMode,
+    pub name: String,
+    pub error: Option<String>,
+}
+
+impl FolderForm {
+    pub fn new() -> FolderForm {
+        FolderForm {
+            mode: FolderMode::New,
+            name: String::new(),
+            error: None,
+        }
+    }
+
+    pub fn rename(folder_id: String, name: String) -> FolderForm {
+        FolderForm {
+            mode: FolderMode::Rename { folder_id },
+            name,
+            error: None,
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self.mode {
+            FolderMode::New => "新建文件夹",
+            FolderMode::Rename { .. } => "重命名文件夹",
+        }
+    }
+}

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{App as CpuiApp, Ui};
+use cpui::{App as CpuiApp, Appearance, Key, Shortcut, Ui};
 use mailx_core::{
     Account, AccountConfigInput, AccountProfileInput, AccountSyncState, AddAttachmentRequest,
     ArchiveScope, AuthenticationInput, BodyState, Caller, ConnectionConfig, ConnectionInput,
@@ -17,7 +17,9 @@ use mailx_core::{
 };
 
 use crate::host::Host;
-use crate::model::{AccountForm, AccountFormMode, ComposeForm, Nav, Notice, Status, View};
+use crate::model::{
+    AccountForm, AccountFormMode, ComposeForm, FolderForm, FolderMode, Nav, Notice, Status, View,
+};
 use crate::util;
 
 /// How many messages one list load asks the engine for.
@@ -81,16 +83,25 @@ pub struct App {
 
     pub add: Option<AccountForm>,
     pub compose: Option<ComposeForm>,
+    pub folder_form: Option<FolderForm>,
+    /// A local folder waiting for the second press that deletes it.
+    pub delete_folder: Option<(String, String)>,
+    /// Light, dark or the system's appearance.
+    pub appearance: Appearance,
+    /// The appearance the window is already showing.
+    applied_appearance: Option<Appearance>,
     /// When the composer's content last changed.
     pub last_edit: Option<Instant>,
     /// The next frame should open a dialog whose state has just been created.
     pub open_add: bool,
     pub open_compose: bool,
+    pub open_folder: bool,
 }
 
 impl App {
     pub fn boot() -> App {
         let mut app = App::default();
+        app.appearance = util::load_appearance();
         match Host::open(&util::data_dir()) {
             Ok(host) => {
                 app.host = Some(host);
@@ -1358,6 +1369,103 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------- settings
+
+    /// System → light → dark → system.
+    pub fn cycle_appearance(&mut self) {
+        self.appearance = match self.appearance {
+            Appearance::System => Appearance::Light,
+            Appearance::Light => Appearance::Dark,
+            Appearance::Dark => Appearance::System,
+        };
+        util::save_appearance(self.appearance);
+    }
+
+    fn handle_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        if self.compose.is_none() && ui.shortcut_pressed(Shortcut::command('n')) {
+            self.start_compose();
+        }
+        if ui.shortcut_pressed(Shortcut::command('r')) || ui.shortcut_pressed(Shortcut::new(Key::F5))
+        {
+            self.refresh_sync();
+        }
+        if self.compose.is_some() && ui.shortcut_pressed(Shortcut::command(Key::Enter)) {
+            self.send_compose();
+        }
+    }
+
+    // --------------------------------------------------------------- folders
+
+    pub fn open_new_folder(&mut self) {
+        if self.accounts.is_empty() {
+            self.set_error("请先添加一个邮箱账号");
+            return;
+        }
+        self.folder_form = Some(FolderForm::new());
+        self.open_folder = true;
+    }
+
+    pub fn open_rename_folder(&mut self, folder_id: String, name: String) {
+        self.folder_form = Some(FolderForm::rename(folder_id, name));
+        self.open_folder = true;
+    }
+
+    /// Creates or renames a local folder.
+    pub fn save_folder(&mut self) {
+        let Some(form) = self.folder_form.clone() else {
+            return;
+        };
+        let name = form.name.trim().to_string();
+        if name.is_empty() {
+            self.set_folder_error("请填写文件夹名称");
+            return;
+        }
+        let Some(core) = self.core() else {
+            return;
+        };
+        let result = match &form.mode {
+            FolderMode::New => core.create_local_folder(&name, None).map(|_| ()),
+            FolderMode::Rename { folder_id } => core.rename_local_folder(folder_id, &name).map(|_| ()),
+        };
+        match result {
+            Ok(()) => {
+                self.folder_form = None;
+                self.set_status(format!("已保存文件夹「{name}」"));
+                self.reload_all();
+            }
+            Err(error) => self.set_folder_error(error.message),
+        }
+    }
+
+    /// Deletes a local folder; its mail moves to the trash.
+    pub fn delete_folder_now(&mut self) {
+        let Some((folder_id, name)) = self.delete_folder.take() else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        match core.delete_local_folder(&folder_id) {
+            Ok(deletion) => {
+                if self.nav == Nav::Folder(folder_id) {
+                    self.nav = Nav::View(View::Inbox);
+                }
+                self.set_status(format!(
+                    "已删除文件夹「{name}」，{} 封邮件移入废纸篓",
+                    deletion.moved_messages
+                ));
+                self.reload_all();
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn set_folder_error(&mut self, message: impl Into<String>) {
+        if let Some(form) = self.folder_form.as_mut() {
+            form.error = Some(message.into());
+        }
+    }
+
     // ---------------------------------------------------------------- counts
 
     /// The sidebar badge: unread mail for a mail view, drafts for the drafts view.
@@ -1409,9 +1517,14 @@ impl CpuiApp for App {
             return;
         }
         self.reload_when_dirty(ui);
+        self.handle_shortcuts(ui);
         self.tick_autosave(ui);
         self.tick_suggestions();
         self.show_unread(ui);
+        if self.applied_appearance != Some(self.appearance) {
+            ui.set_appearance(self.appearance);
+            self.applied_appearance = Some(self.appearance);
+        }
         crate::ui::render(self, ui);
     }
 }

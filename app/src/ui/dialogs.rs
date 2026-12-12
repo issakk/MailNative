@@ -9,12 +9,16 @@ use crate::model::AccountForm;
 use crate::util;
 
 pub const ACCOUNT: &str = "mailnative-account";
+pub const FOLDER: &str = "mailnative-folder";
 pub const COMPOSE: &str = "mailnative-compose";
 /// The composer's file picker, polled every frame for its result.
 const COMPOSE_FILES: &str = "mailnative-compose-files";
 
 pub fn render_account(app: &mut App, ui: &mut Ui<'_>) {
     let Some(form) = app.add.clone() else {
+        if ui.is_dialog_open(ACCOUNT) {
+            ui.close_dialog(ACCOUNT);
+        }
         return;
     };
     // The dialog is opened here rather than by the pane that created the form,
@@ -194,6 +198,9 @@ fn apply_suggestion(field: &str, address: &str, name: Option<&str>) -> String {
 
 pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
     let Some(form) = app.compose.clone() else {
+        if ui.is_dialog_open(COMPOSE) {
+            ui.close_dialog(COMPOSE);
+        }
         return;
     };
     if app.open_compose {
@@ -387,6 +394,57 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
         app.send_compose();
         if app.compose.is_none() {
             ui.close_dialog(COMPOSE);
+        }
+    }
+}
+
+pub fn render_folder(app: &mut App, ui: &mut Ui<'_>) {
+    let Some(form) = app.folder_form.clone() else {
+        if ui.is_dialog_open(FOLDER) {
+            ui.close_dialog(FOLDER);
+        }
+        return;
+    };
+    if app.open_folder {
+        ui.open_dialog(FOLDER);
+        app.open_folder = false;
+    } else if !ui.is_dialog_open(FOLDER) {
+        app.folder_form = None;
+        return;
+    }
+    let mut form = form;
+    let mut save = false;
+    let mut cancel = false;
+    let title = form.title();
+    let shown = ui.dialog(FOLDER).title(title).children(|ui| {
+        ui.column().w(360).gap(8).children(|ui| {
+            ui.text("文件夹名称").text_sm().muted();
+            ui.text_input(&mut form.name)
+                .w_fill()
+                .placeholder("例如：项目归档");
+            if let Some(error) = form.error.clone() {
+                ui.alert(error).danger();
+            }
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("取消").outline().clicked() {
+                    cancel = true;
+                }
+                if ui.button("保存").primary().clicked() {
+                    save = true;
+                }
+            });
+        });
+    });
+    if shown.is_none() || cancel {
+        app.folder_form = None;
+        ui.close_dialog(FOLDER);
+        return;
+    }
+    app.folder_form = Some(form);
+    if save {
+        app.save_folder();
+        if app.folder_form.is_none() {
+            ui.close_dialog(FOLDER);
         }
     }
 }

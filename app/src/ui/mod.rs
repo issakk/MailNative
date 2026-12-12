@@ -12,6 +12,7 @@ use crate::app::App;
 
 const PERMANENT_DELETE: &str = "mailnative-permanent-delete";
 const EMPTY_TRASH: &str = "mailnative-empty-trash";
+const DELETE_FOLDER: &str = "mailnative-delete-folder";
 
 pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     ui.row().fill().children(|ui| {
@@ -21,8 +22,36 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     });
     dialogs::render_account(app, ui);
     dialogs::render_compose(app, ui);
+    dialogs::render_folder(app, ui);
     confirm_permanent_delete(app, ui);
     confirm_empty_trash(app, ui);
+    confirm_delete_folder(app, ui);
+}
+
+/// Deleting a local folder moves its mail to the trash, so it asks first.
+fn confirm_delete_folder(app: &mut App, ui: &mut Ui<'_>) {
+    let Some((_, name)) = app.delete_folder.clone() else {
+        if ui.is_dialog_open(DELETE_FOLDER) {
+            ui.close_dialog(DELETE_FOLDER);
+        }
+        return;
+    };
+    if !ui.is_dialog_open(DELETE_FOLDER) {
+        ui.open_dialog(DELETE_FOLDER);
+    }
+    let confirmed = ui
+        .alert_dialog(DELETE_FOLDER, format!("删除文件夹「{name}」？"))
+        .description("文件夹里的邮件会移入废纸篓，不会被永久删除。")
+        .confirm("删除")
+        .danger()
+        .confirmed();
+    if confirmed {
+        app.delete_folder_now();
+        return;
+    }
+    if !ui.is_dialog_open(DELETE_FOLDER) {
+        app.delete_folder = None;
+    }
 }
 
 /// Emptying the trash deletes everything in it for good.

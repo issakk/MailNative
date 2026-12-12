@@ -158,3 +158,29 @@ fn spawn_opener(target: &str) {
 fn spawn_opener(target: &str) {
     let _ = std::process::Command::new("xdg-open").arg(target).spawn();
 }
+
+/// Where the window remembers its appearance between launches.
+fn appearance_file() -> PathBuf {
+    data_dir().join("appearance")
+}
+
+pub fn load_appearance() -> cpui::Appearance {
+    match std::fs::read_to_string(appearance_file())
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("light") => cpui::Appearance::Light,
+        Some("dark") => cpui::Appearance::Dark,
+        _ => cpui::Appearance::System,
+    }
+}
+
+pub fn save_appearance(appearance: cpui::Appearance) {
+    let text = match appearance {
+        cpui::Appearance::Light => "light",
+        cpui::Appearance::Dark => "dark",
+        cpui::Appearance::System => "system",
+    };
+    let _ = std::fs::write(appearance_file(), text);
+}
