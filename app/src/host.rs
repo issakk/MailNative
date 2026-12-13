@@ -43,6 +43,12 @@ impl EventQueue {
         self.note_event();
     }
 
+    /// Whether something happened since the last call, without clearing it:
+    /// a caller that cannot use the news yet must not swallow it.
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     /// Takes the flag: true when something happened since the last call.
     pub fn take(&self) -> bool {
         self.pending.swap(false, Ordering::AcqRel)

@@ -9,16 +9,25 @@ use crate::util;
 pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let drafts_view = app.nav.is_drafts();
-    let rows = app.rows.clone();
-    let drafts = app.drafts.clone();
+    let trash_view = app.nav.is_trash();
+    // The rows are moved out for the frame: the list cannot keep `app` borrowed
+    // while it draws, and copying a whole page of messages every frame is not
+    // free. Everything that changes the engine is deferred until they are back,
+    // so no handler ever reads a half-emptied list.
+    let rows = std::mem::take(&mut app.rows);
+    let drafts = std::mem::take(&mut app.drafts);
+    let checked_ids = std::mem::take(&mut app.selection);
     let selected = app.detail_id.clone();
     let status = app.status.clone();
     let can_undo_delete = app.undo_delete.is_some();
     let can_undo_move = app.undo_move.is_some();
     let can_undo_send = app.pending_send.is_some();
-    let trash_view = app.nav.is_trash();
-    let empty = app.is_empty();
-    let checked_ids = app.selection.clone();
+    let can_load_more = app.next_cursor.is_some() && !drafts_view;
+    let empty = if drafts_view {
+        drafts.is_empty()
+    } else {
+        rows.is_empty()
+    };
     let checked_count = checked_ids.len();
 
     let mut open: Option<String> = None;
@@ -27,6 +36,14 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let mut delete_draft: Option<String> = None;
     let mut toggles: Vec<(String, bool)> = Vec::new();
     let mut batch: Option<Batch> = None;
+    let mut refresh = false;
+    let mut start_compose = false;
+    let mut apply_search = false;
+    let mut ask_empty_trash = false;
+    let mut load_more = false;
+    let mut undo_send = false;
+    let mut undo_move = false;
+    let mut undo_delete = false;
 
     ui.column()
         .w(408)
@@ -56,10 +73,10 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                         .icon(IconName::Refresh)
                         .clicked()
                     {
-                        app.refresh_sync();
+                        refresh = true;
                     }
                     if submitted {
-                        app.apply_search();
+                        apply_search = true;
                     }
                     if trash_view
                         && ui
@@ -69,7 +86,7 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                             .icon(IconName::Trash)
                             .clicked()
                     {
-                        app.empty_trash_confirm = true;
+                        ask_empty_trash = true;
                     }
                     if ui
                         .button("写信")
@@ -78,7 +95,7 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                         .icon(IconName::Send)
                         .clicked()
                     {
-                        app.start_compose();
+                        start_compose = true;
                     }
                 });
             ui.separator();
@@ -110,10 +127,10 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                             .children(|ui| {
                                 if drafts_view {
                                     if ui.button("写一封").primary().small().clicked() {
-                                        app.start_compose();
+                                        start_compose = true;
                                     }
                                 } else if ui.button("立即同步").outline().small().clicked() {
-                                    app.refresh_sync();
+                                    refresh = true;
                                 }
                             });
                     });
@@ -250,6 +267,20 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                         ui.set_cursor(cpui::CursorIcon::Pointer);
                     }
                 });
+
+                if can_load_more {
+                    ui.row().w_fill().px(8).py(4).children(|ui| {
+                        if ui
+                            .button("加载更早的邮件")
+                            .outline()
+                            .small()
+                            .w_fill()
+                            .clicked()
+                        {
+                            load_more = true;
+                        }
+                    });
+                }
             }
 
             if checked_count > 0 {
@@ -293,17 +324,33 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                     }
                     ui.spacer();
                     if can_undo_send && ui.button("撤销发送").small().outline().clicked() {
-                        app.undo_last_send();
+                        undo_send = true;
                     }
                     if can_undo_move && ui.button("撤销移动").small().outline().clicked() {
-                        app.undo_last_move();
+                        undo_move = true;
                     }
                     if can_undo_delete && ui.button("撤销删除").small().outline().clicked() {
-                        app.undo_last_delete();
+                        undo_delete = true;
                     }
                 });
         });
 
+    app.rows = rows;
+    app.drafts = drafts;
+    app.selection = checked_ids;
+
+    if apply_search {
+        app.apply_search();
+    }
+    if refresh {
+        app.refresh_sync();
+    }
+    if ask_empty_trash {
+        app.empty_trash_confirm = true;
+    }
+    if start_compose {
+        app.start_compose();
+    }
     for (id, checked) in toggles {
         if checked {
             app.selection.insert(id);
@@ -318,6 +365,15 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
         Some(Batch::Clear) => app.clear_selection(),
         None => {}
     }
+    if undo_send {
+        app.undo_last_send();
+    }
+    if undo_move {
+        app.undo_last_move();
+    }
+    if undo_delete {
+        app.undo_last_delete();
+    }
     if let Some((id, wanted)) = star {
         app.toggle_star(&id, wanted);
     }
@@ -329,6 +385,9 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     }
     if let Some(id) = open {
         app.open_email(id);
+    }
+    if load_more {
+        app.load_more();
     }
 }
 

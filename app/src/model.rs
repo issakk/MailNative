@@ -84,6 +84,8 @@ impl Nav {
 pub struct Status {
     pub text: String,
     pub error: bool,
+    /// When it was reported, so the line can clear itself.
+    pub at: std::time::Instant,
 }
 
 /// Something a background task reports back to the window.

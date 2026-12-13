@@ -66,9 +66,11 @@ pub fn address_label(address: &MailAddress) -> String {
 }
 
 /// Parses `a@b.com`, `Name <a@b.com>` and comma or semicolon separated lists.
+/// Separators inside quotes or angle brackets belong to the address, so
+/// `"Doe, John" <john@example.com>` stays one recipient.
 pub fn parse_addresses(input: &str) -> Vec<MailAddress> {
     let mut out = Vec::new();
-    for part in input.split([',', ';', '，', '；']) {
+    for part in split_recipients(input) {
         let part = part.trim();
         if part.is_empty() {
             continue;
@@ -90,6 +92,29 @@ pub fn parse_addresses(input: &str) -> Vec<MailAddress> {
         });
     }
     out
+}
+
+/// Splits a recipient list on `,` and `;`, ignoring separators that are inside
+/// a quoted display name or an angle-bracketed address.
+fn split_recipients(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut depth = 0u32;
+    for (index, ch) in input.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '<' if !quoted => depth += 1,
+            '>' if !quoted => depth = depth.saturating_sub(1),
+            ',' | ';' | '，' | '；' if !quoted && depth == 0 => {
+                parts.push(&input[start..index]);
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&input[start..]);
+    parts
 }
 
 /// The composer works in plain text; the engine stores sanitized HTML.
@@ -130,11 +155,17 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// Opens `url` in the user's browser. `www.` addresses are opened over https.
+/// Anything that is not an http(s) address is dropped: a mail body must not be
+/// able to hand the system a `file:`, `ms-settings:` or `javascript:` target.
 pub fn open_external(url: &str) {
-    let target = if url.starts_with("www.") {
-        format!("https://{url}")
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let target = if lower.starts_with("http://") || lower.starts_with("https://") {
+        trimmed.to_string()
+    } else if lower.starts_with("www.") {
+        format!("https://{trimmed}")
     } else {
-        url.to_string()
+        return;
     };
     spawn_opener(&target);
 }

@@ -17,7 +17,7 @@ pub const COMPOSE: &str = "mailnative-compose";
 const COMPOSE_FILES: &str = "mailnative-compose-files";
 
 pub fn render_account(app: &mut App, ui: &mut Ui<'_>) {
-    let Some(form) = app.add.clone() else {
+    let Some(form) = app.add.take() else {
         if ui.is_dialog_open(ACCOUNT) {
             ui.close_dialog(ACCOUNT);
         }
@@ -115,7 +115,10 @@ pub fn render_account(app: &mut App, ui: &mut Ui<'_>) {
                 });
             });
 
-            ui.checkbox(&mut form.starttls, "使用 STARTTLS（常见于 587 端口）");
+            ui.checkbox(
+                &mut form.starttls,
+                "使用 STARTTLS（587 等端口；465/993/995 始终直接 TLS，其余不加密）",
+            );
 
             if let Some(error) = form.error.clone() {
                 ui.alert(error).danger();
@@ -199,7 +202,7 @@ fn apply_suggestion(field: &str, address: &str, name: Option<&str>) -> String {
 }
 
 pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
-    let Some(form) = app.compose.clone() else {
+    let Some(form) = app.compose.take() else {
         if ui.is_dialog_open(COMPOSE) {
             ui.close_dialog(COMPOSE);
         }
@@ -209,6 +212,8 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
         ui.open_dialog(COMPOSE);
         app.open_compose = false;
     } else if !ui.is_dialog_open(COMPOSE) {
+        // Put it back first: closing the composer saves what it holds.
+        app.compose = Some(form);
         app.cancel_compose();
         return;
     }
@@ -221,23 +226,31 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
 
     let t = ui.theme();
     let suggestions = app.suggestions.clone();
-    let account_name = app
+    // The composer may send from any account: the draft follows on its next
+    // save, which is how the engine moves a draft between accounts.
+    let accounts: Vec<(String, String)> = app
         .accounts
         .iter()
-        .find(|account| account.id == form.account_id)
         .map(|account| {
-            if account.display_name.trim().is_empty() {
+            let label = if account.display_name.trim().is_empty() {
                 account.email_address.clone()
             } else {
                 account.display_name.clone()
-            }
+            };
+            (account.id.clone(), label)
         })
+        .collect();
+    let account_name = accounts
+        .iter()
+        .find(|(id, _)| id == &form.account_id)
+        .map(|(_, label)| label.clone())
         .unwrap_or_else(|| form.account_id.clone());
     let before = (
         form.to.clone(),
         form.cc.clone(),
         form.subject.clone(),
         form.body.clone(),
+        form.account_id.clone(),
     );
     let attachments = form.attachments.clone();
     let saved_label = if form.dirty {
@@ -258,7 +271,11 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
         ui.column().w(640).gap(6).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text("发件账号").text_sm().muted();
-                ui.text(account_name).text_sm();
+                if accounts.len() > 1 {
+                    ui.select(&mut form.account_id, &accounts).small().w(220);
+                } else {
+                    ui.text(account_name).text_sm();
+                }
                 ui.spacer();
                 ui.text(saved_label).text_sm().muted();
             });
@@ -377,17 +394,23 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
         form.cc.clone(),
         form.subject.clone(),
         form.body.clone(),
+        form.account_id.clone(),
     );
+    let account_changed = before.4 != after.4;
     if before != after {
         edited = true;
     }
 
     if shown.is_none() || cancel {
+        app.compose = Some(form);
         app.cancel_compose();
         ui.close_dialog(COMPOSE);
         return;
     }
     app.compose = Some(form);
+    if account_changed {
+        app.refresh_compose_policy();
+    }
     if edited {
         app.last_edit = Some(std::time::Instant::now());
         if let Some(form) = app.compose.as_mut() {
@@ -409,7 +432,7 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
 }
 
 pub fn render_folder(app: &mut App, ui: &mut Ui<'_>) {
-    let Some(form) = app.folder_form.clone() else {
+    let Some(form) = app.folder_form.take() else {
         if ui.is_dialog_open(FOLDER) {
             ui.close_dialog(FOLDER);
         }
@@ -467,7 +490,7 @@ pub fn render_settings(app: &mut App, ui: &mut Ui<'_>) {
         return;
     }
     let t = ui.theme();
-    let signatures = app.signatures.clone();
+    let signatures = std::mem::take(&mut app.signatures);
     let mut create = false;
     let mut edit: Option<mailx_core::Signature> = None;
     let mut make_default: Option<Option<String>> = None;
@@ -552,6 +575,7 @@ pub fn render_settings(app: &mut App, ui: &mut Ui<'_>) {
         });
     });
 
+    app.signatures = signatures;
     if shown.is_none() || close {
         ui.close_dialog(SETTINGS);
         app.delete_signature_confirm = None;
@@ -575,7 +599,7 @@ pub fn render_settings(app: &mut App, ui: &mut Ui<'_>) {
 }
 
 pub fn render_signature(app: &mut App, ui: &mut Ui<'_>) {
-    let Some(form) = app.signature_form.clone() else {
+    let Some(form) = app.signature_form.take() else {
         if ui.is_dialog_open(SIGNATURE) {
             ui.close_dialog(SIGNATURE);
         }

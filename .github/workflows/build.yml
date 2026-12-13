@@ -46,6 +46,17 @@ jobs:
       - name: Build
         run: cargo build --package mailnative
 
+      # The committed Cargo.lock still predates the CPUI frontend, so cargo
+      # resolves and rewrites it during the build. Upload the result: committing
+      # it once pins the UI stack, and only then can the build step use
+      # `--locked`.
+      - name: Resolved lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: ignore
+
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:

@@ -40,6 +40,12 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(1200);
 /// How long a queued message can still be taken back before it is sent.
 const UNDO_SEND_SECONDS: u32 = 5;
 
+/// How long a status line stays on screen before it clears itself.
+const STATUS_TTL: Duration = Duration::from_secs(8);
+
+/// Emptying the trash asks the engine for batches; this bounds the loop.
+const MAX_EMPTY_TRASH_BATCHES: usize = 40;
+
 #[derive(Default)]
 pub struct App {
     pub host: Option<Host>,
@@ -49,6 +55,8 @@ pub struct App {
     pub accounts: Vec<Account>,
     pub folders: Vec<Folder>,
     pub rows: Vec<EmailSummary>,
+    /// Where the next page of the list starts; `None` once it is all shown.
+    pub next_cursor: Option<String>,
     pub drafts: Vec<DraftSummary>,
     pub sync_states: Vec<AccountSyncState>,
 
@@ -59,6 +67,11 @@ pub struct App {
 
     pub detail: Option<EmailDetail>,
     pub detail_id: Option<String>,
+    /// The open message's body split for display, with what it was built from
+    /// so it is only rebuilt when that text changes.
+    pub paragraphs: Vec<(bool, String)>,
+    paragraphs_email: Option<String>,
+    paragraphs_key: (usize, bool),
     /// The other messages of the open conversation, oldest first.
     pub thread: Vec<EmailSummary>,
     /// Messages ticked in the list, by id.
@@ -67,10 +80,10 @@ pub struct App {
     pub permanent_delete: Vec<String>,
 
     pub status: Option<Status>,
-    /// A deletion the user can still take back.
-    pub undo_delete: Option<String>,
-    /// A move the user can still take back.
-    pub undo_move: Option<String>,
+    /// A deletion the user can still take back, with the moment it was made.
+    pub undo_delete: Option<(String, Instant)>,
+    /// A move the user can still take back, with the moment it was made.
+    pub undo_move: Option<(String, Instant)>,
     /// A queued message that can still be cancelled, with the moment it was queued.
     pub pending_send: Option<(String, Instant)>,
     /// The unread count of the last frame, so new mail can ask for attention.
@@ -132,6 +145,7 @@ impl App {
         self.status = Some(Status {
             text: text.into(),
             error: false,
+            at: Instant::now(),
         });
     }
 
@@ -139,6 +153,7 @@ impl App {
         self.status = Some(Status {
             text: error.to_string(),
             error: true,
+            at: Instant::now(),
         });
     }
 
@@ -152,6 +167,7 @@ impl App {
             self.status = Some(Status {
                 text: last.text,
                 error: last.error,
+                at: Instant::now(),
             });
         }
     }
@@ -228,6 +244,7 @@ impl App {
         if self.nav.is_drafts() {
             self.reload_drafts();
             self.rows.clear();
+            self.next_cursor = None;
             self.detail = None;
             self.detail_id = None;
             self.thread.clear();
@@ -237,9 +254,11 @@ impl App {
         match core.list_emails(&query) {
             Ok(page) => {
                 self.rows = page.items;
+                self.next_cursor = page.next_cursor;
             }
             Err(error) => {
                 self.rows.clear();
+                self.next_cursor = None;
                 self.set_error(error);
             }
         }
@@ -250,7 +269,20 @@ impl App {
             self.detail_id = None;
             self.thread.clear();
         }
-        // Ask for the one-line excerpts of rows that do not have one yet.
+        // A tick on a row that is no longer listed would act on mail the user
+        // cannot see; drop it so the batch actions stay honest.
+        if !self.selection.is_empty() {
+            let visible: BTreeSet<&str> = self.rows.iter().map(|row| row.id.as_str()).collect();
+            self.selection.retain(|id| visible.contains(id.as_str()));
+        }
+        self.request_missing_previews();
+    }
+
+    /// Asks for the one-line excerpts of rows that do not have one yet.
+    fn request_missing_previews(&self) {
+        let Some(core) = self.core() else {
+            return;
+        };
         let awaiting: Vec<String> = self
             .rows
             .iter()
@@ -260,6 +292,39 @@ impl App {
             .collect();
         if !awaiting.is_empty() {
             core.request_previews(awaiting);
+        }
+    }
+
+    /// Appends the next page of the list; what is already shown stays put.
+    pub fn load_more(&mut self) {
+        let Some(cursor) = self.next_cursor.clone() else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        let mut query = self.query();
+        query.cursor = Some(cursor);
+        match core.list_emails(&query) {
+            Ok(page) => {
+                let known: BTreeSet<String> =
+                    self.rows.iter().map(|row| row.id.clone()).collect();
+                for item in page.items {
+                    if !known.contains(&item.id) {
+                        self.rows.push(item);
+                    }
+                }
+                // The engine does not hand out the same cursor twice; a missing
+                // one means this was the last page.
+                self.next_cursor = page.next_cursor;
+                self.request_missing_previews();
+            }
+            Err(error) => {
+                // A cursor only fits the query it came from. Dropping it keeps a
+                // stale one from failing again on every press.
+                self.next_cursor = None;
+                self.set_error(error);
+            }
         }
     }
 
@@ -327,14 +392,18 @@ impl App {
             return;
         };
         host.events.attach(ui.waker());
-        if !host.events.take() {
-            return;
-        }
         let now = Instant::now();
         if let Some(last) = self.last_refresh
             && now.duration_since(last) < REFRESH_INTERVAL
         {
-            ui.request_repaint_after(REFRESH_INTERVAL);
+            // Reloading now would be one query per event; the flag stays set so
+            // the frame that falls outside the window still sees what arrived.
+            if host.events.pending() {
+                ui.request_repaint_after(REFRESH_INTERVAL);
+            }
+            return;
+        }
+        if !host.events.take() {
             return;
         }
         self.last_refresh = Some(now);
@@ -358,6 +427,31 @@ impl App {
         }
     }
 
+    /// Splits the open message's plain-text body for the reader. The paragraphs
+    /// are cached: the reader redraws every frame, the body rarely changes.
+    fn refresh_paragraphs(&mut self) {
+        let Some(detail) = self.detail.as_ref() else {
+            if !self.paragraphs.is_empty() {
+                self.paragraphs.clear();
+                self.paragraphs_email = None;
+            }
+            return;
+        };
+        let text = detail.body.as_ref().and_then(|body| body.text.as_deref());
+        let key = (
+            text.map(str::len).unwrap_or(0),
+            detail.body.as_ref().is_some_and(|body| body.truncated),
+        );
+        if self.paragraphs_email.as_deref() == Some(detail.summary.id.as_str())
+            && self.paragraphs_key == key
+        {
+            return;
+        }
+        self.paragraphs = text.map(split_body_paragraphs).unwrap_or_default();
+        self.paragraphs_email = Some(detail.summary.id.clone());
+        self.paragraphs_key = key;
+    }
+
     // ---------------------------------------------------------------- reading
 
     pub fn open_email(&mut self, email_id: String) {
@@ -377,6 +471,9 @@ impl App {
                 if state != BodyState::Ready {
                     self.request_body(email_id);
                 }
+                // The reader draws in this same frame, so the paragraphs must
+                // belong to the message that was just opened.
+                self.refresh_paragraphs();
             }
             Err(error) => self.set_error(error),
         }
@@ -545,7 +642,8 @@ impl App {
         self.reload_rows();
     }
 
-    /// Archives every ticked message.
+    /// Archives every ticked message that is in an inbox. The engine refuses a
+    /// batch that holds anything else, so the rest is dropped here instead.
     pub fn archive_selection(&mut self) {
         let Some(core) = self.core() else {
             return;
@@ -554,9 +652,34 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        match core.mail_archive(&ids) {
+        let inbox_folders: BTreeSet<String> = self
+            .folders
+            .iter()
+            .filter(|folder| folder.role == FolderRole::Inbox)
+            .map(|folder| folder.id.clone())
+            .collect();
+        let archivable: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|row| self.selection.contains(&row.id))
+            .filter(|row| inbox_folders.contains(&row.folder_id))
+            .map(|row| row.id.clone())
+            .collect();
+        let skipped = ids.len().saturating_sub(archivable.len());
+        if archivable.is_empty() {
+            self.set_error("只有收件箱里的邮件可以归档");
+            return;
+        }
+        match core.mail_archive(&archivable) {
             Ok(()) => {
-                self.set_status(format!("已归档 {} 封邮件", ids.len()));
+                if skipped > 0 {
+                    self.set_status(format!(
+                        "已归档 {} 封邮件，{skipped} 封不在收件箱，已跳过",
+                        archivable.len()
+                    ));
+                } else {
+                    self.set_status(format!("已归档 {} 封邮件", archivable.len()));
+                }
                 self.selection.clear();
                 self.detail = None;
                 self.detail_id = None;
@@ -583,7 +706,7 @@ impl App {
         };
         match core.delete_emails(&ids, false) {
             Ok(deletion) => {
-                self.undo_delete = Some(deletion.batch_id);
+                self.undo_delete = Some((deletion.batch_id, Instant::now()));
                 self.set_status(format!("已删除 {} 封邮件，可以撤销", ids.len()));
                 self.selection.clear();
                 self.detail = None;
@@ -606,7 +729,7 @@ impl App {
         };
         match core.delete_emails(&[email_id.to_string()], false) {
             Ok(deletion) => {
-                self.undo_delete = Some(deletion.batch_id);
+                self.undo_delete = Some((deletion.batch_id, Instant::now()));
                 self.set_status("已删除，可以撤销");
                 self.after_row_change(email_id);
             }
@@ -639,7 +762,7 @@ impl App {
     }
 
     pub fn undo_last_delete(&mut self) {
-        let Some(batch_id) = self.undo_delete.take() else {
+        let Some((batch_id, _)) = self.undo_delete.take() else {
             return;
         };
         let Some(core) = self.core() else {
@@ -662,7 +785,7 @@ impl App {
         match core.move_emails(&[email_id.to_string()], folder_id, false) {
             Ok(moved) => {
                 self.undo_move = if moved.undoable {
-                    Some(moved.batch_id)
+                    Some((moved.batch_id, Instant::now()))
                 } else {
                     None
                 };
@@ -674,7 +797,7 @@ impl App {
     }
 
     pub fn undo_last_move(&mut self) {
-        let Some(batch_id) = self.undo_move.take() else {
+        let Some((batch_id, _)) = self.undo_move.take() else {
             return;
         };
         let Some(core) = self.core() else {
@@ -694,33 +817,52 @@ impl App {
         let Some(core) = self.core() else {
             return;
         };
-        let query = EmailListQuery {
-            account_ids: self.account_filter.clone().map(|id| vec![id]),
-            folder_role: Some(FolderRole::Trash),
-            limit: Some(500),
-            ..EmailListQuery::default()
-        };
-        let ids: Vec<String> = match core.select_emails(&query) {
-            Ok(selection) => selection.items.into_iter().map(|item| item.id).collect(),
-            Err(error) => {
-                self.set_error(error);
-                return;
+        // The engine deletes one page at a time; keep asking until the trash is
+        // empty instead of leaving everything past the first page behind.
+        let mut removed = 0usize;
+        let mut failure: Option<String> = None;
+        for _ in 0..MAX_EMPTY_TRASH_BATCHES {
+            let query = EmailListQuery {
+                account_ids: self.account_filter.clone().map(|id| vec![id]),
+                folder_role: Some(FolderRole::Trash),
+                limit: Some(PAGE),
+                ..EmailListQuery::default()
+            };
+            let ids: Vec<String> = match core.select_emails(&query) {
+                Ok(selection) => selection.items.into_iter().map(|item| item.id).collect(),
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+            };
+            if ids.is_empty() {
+                break;
             }
-        };
-        if ids.is_empty() {
-            self.set_status("废纸篓已经是空的");
-            return;
+            match core.delete_emails(&ids, true) {
+                Ok(_) => removed += ids.len(),
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+            }
         }
-        match core.delete_emails(&ids, true) {
-            Ok(_) => {
-                self.set_status(format!("已永久删除 {} 封邮件", ids.len()));
-                self.detail = None;
-                self.detail_id = None;
-                self.thread.clear();
-                self.reload_folders();
-                self.reload_rows();
+        if removed > 0 {
+            self.detail = None;
+            self.detail_id = None;
+            self.thread.clear();
+            self.reload_folders();
+            self.reload_rows();
+        }
+        match failure {
+            Some(message) => {
+                if removed > 0 {
+                    self.set_error(format!("已删除 {removed} 封，但没能清空：{message}"));
+                } else {
+                    self.set_error(message);
+                }
             }
-            Err(error) => self.set_error(error),
+            None if removed == 0 => self.set_status("废纸篓已经是空的"),
+            None => self.set_status(format!("已永久删除 {removed} 封邮件")),
         }
     }
 
@@ -851,6 +993,24 @@ impl App {
         self.last_edit = None;
     }
 
+    /// Applies the attachment limits of the account the composer now sends
+    /// from, after the account was switched inside the composer.
+    pub fn refresh_compose_policy(&mut self) {
+        let Some(account_id) = self.compose.as_ref().map(|form| form.account_id.clone()) else {
+            return;
+        };
+        let Some(core) = self.core() else {
+            return;
+        };
+        let Ok(policy) = core.attachment_policy(&account_id) else {
+            return;
+        };
+        if let Some(form) = self.compose.as_mut() {
+            form.max_total_bytes = policy.max_total_bytes;
+            form.max_count = policy.max_count;
+        }
+    }
+
     pub fn delete_draft(&mut self, draft_id: &str) {
         let Some(core) = self.core() else {
             return;
@@ -925,14 +1085,6 @@ impl App {
 
     /// Saves the draft once the user stops typing.
     pub fn tick_autosave(&mut self, ui: &mut Ui<'_>) {
-        // A queued message can only be taken back while the engine holds it.
-        let expired = matches!(
-            &self.pending_send,
-            Some((_, at)) if at.elapsed() > Duration::from_secs(u64::from(UNDO_SEND_SECONDS))
-        );
-        if expired {
-            self.pending_send = None;
-        }
         let Some(form) = self.compose.as_ref() else {
             return;
         };
@@ -944,7 +1096,39 @@ impl App {
             ui.request_repaint_after(AUTOSAVE_DELAY.saturating_sub(elapsed));
             return;
         }
+        // Open the next window before trying: a save that keeps failing (a
+        // revision conflict, a read-only profile) must not retry every frame.
+        self.last_edit = Some(Instant::now());
         self.save_compose_draft();
+    }
+
+    /// Everything that is only valid for a moment: the undo offers, the queued
+    /// message that can still be taken back, and the status line.
+    fn tick_windows(&mut self, ui: &mut Ui<'_>) {
+        let window = Duration::from_secs(u64::from(UNDO_SEND_SECONDS));
+        if self
+            .undo_delete
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > window)
+        {
+            self.undo_delete = None;
+        }
+        if self
+            .undo_move
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > window)
+        {
+            self.undo_move = None;
+        }
+        if matches!(&self.pending_send, Some((_, at)) if at.elapsed() > window) {
+            self.pending_send = None;
+        }
+        let age = self.status.as_ref().map(|status| status.at.elapsed());
+        match age {
+            Some(age) if age >= STATUS_TTL => self.status = None,
+            Some(age) => ui.request_repaint_after(STATUS_TTL - age),
+            None => {}
+        }
     }
 
     /// Asks the engine for address suggestions for the recipient field.
@@ -1117,6 +1301,30 @@ impl App {
             else {
                 continue;
             };
+            // Look at the size before reading: a 2 GB file must not be pulled
+            // into memory only to find out it does not fit.
+            let size = match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => metadata.len(),
+                Ok(_) => {
+                    self.set_compose_error(format!("{name} 不是文件"));
+                    return;
+                }
+                Err(error) => {
+                    self.set_compose_error(format!("无法读取 {name}：{error}"));
+                    return;
+                }
+            };
+            if count >= form.max_count {
+                self.set_compose_error(format!("附件最多 {} 个", form.max_count));
+                return;
+            }
+            if total.saturating_add(size) > form.max_total_bytes {
+                self.set_compose_error(format!(
+                    "附件总大小超过 {} MB",
+                    form.max_total_bytes / (1024 * 1024)
+                ));
+                return;
+            }
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -1125,17 +1333,6 @@ impl App {
                 }
             };
             let size = bytes.len() as u64;
-            if count >= form.max_count {
-                self.set_compose_error(format!("附件最多 {} 个", form.max_count));
-                return;
-            }
-            if total + size > form.max_total_bytes {
-                self.set_compose_error(format!(
-                    "附件总大小超过 {} MB",
-                    form.max_total_bytes / (1024 * 1024)
-                ));
-                return;
-            }
             let request = AddAttachmentRequest {
                 draft_id: draft_id.clone(),
                 expected_revision: revision,
@@ -1615,25 +1812,28 @@ impl App {
         if view == View::Drafts {
             return self.drafts.len() as u32;
         }
-        let role = match view {
-            View::Inbox | View::Starred | View::Archive => FolderRole::Inbox,
-            View::Sent => FolderRole::Sent,
-            View::Junk => FolderRole::Junk,
-            View::Trash => FolderRole::Trash,
-            View::Drafts => return 0,
+        let sum = |role: FolderRole| -> u32 {
+            self.folders
+                .iter()
+                .filter(|folder| folder.role == role)
+                .map(|folder| folder.unread_count)
+                .sum()
         };
-        self.folders
-            .iter()
-            .filter(|folder| folder.role == role)
-            .map(|folder| folder.unread_count)
-            .sum()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        if self.nav.is_drafts() {
-            self.drafts.is_empty()
-        } else {
-            self.rows.is_empty()
+        match view {
+            // The inbox count already leaves locally archived mail out.
+            View::Inbox => sum(FolderRole::Inbox),
+            View::Archive => self
+                .folders
+                .iter()
+                .filter(|folder| folder.role == FolderRole::Inbox)
+                .map(|folder| folder.archived_unread_count)
+                .sum(),
+            // Starred mail spans every folder, and the list is not loaded here.
+            View::Starred => 0,
+            View::Sent => sum(FolderRole::Sent),
+            View::Junk => sum(FolderRole::Junk),
+            View::Trash => sum(FolderRole::Trash),
+            View::Drafts => 0,
         }
     }
 
@@ -1661,6 +1861,8 @@ impl CpuiApp for App {
         self.reload_when_dirty(ui);
         self.handle_shortcuts(ui);
         self.tick_autosave(ui);
+        self.tick_windows(ui);
+        self.refresh_paragraphs();
         self.tick_suggestions();
         self.show_unread(ui);
         if self.applied_appearance != Some(self.appearance) {
@@ -1702,12 +1904,14 @@ fn join_addresses(addresses: &[mailx_core::MailAddress]) -> String {
 }
 
 /// The encryption a port implies: 993, 995 and 465 are TLS from the first
-/// byte, anything else uses STARTTLS when the user asked for it.
+/// byte, anything else uses STARTTLS when the user asked for it and is
+/// unencrypted when they did not. Guessing TLS on those ports only turns a
+/// plaintext server into a timeout.
 fn tls_for(port: u16, starttls: bool) -> TlsMode {
     match port {
         465 | 993 | 995 => TlsMode::Implicit,
         _ if starttls => TlsMode::StartTls,
-        _ => TlsMode::Implicit,
+        _ => TlsMode::Plaintext,
     }
 }
 
@@ -1720,4 +1924,35 @@ fn last_address_token(field: &str) -> String {
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+/// Groups the engine's plain-text projection into paragraphs: a blank line
+/// starts a new one, and the hard wraps mail clients insert are joined. The
+/// flag marks a quoted line, which the reader draws small and grey.
+fn split_body_paragraphs(text: &str) -> Vec<(bool, String)> {
+    let mut paragraphs = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let mut quoted = false;
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                paragraphs.push((quoted, current.join(" ")));
+                current.clear();
+            }
+            continue;
+        }
+        // A quoted block starts its own paragraph, so the quote bar stays together.
+        let is_quote = line.trim_start().starts_with('>');
+        if !current.is_empty() && is_quote != quoted {
+            paragraphs.push((quoted, current.join(" ")));
+            current.clear();
+        }
+        quoted = is_quote;
+        current.push(line);
+    }
+    if !current.is_empty() {
+        paragraphs.push((quoted, current.join(" ")));
+    }
+    paragraphs
 }

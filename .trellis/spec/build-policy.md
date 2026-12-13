@@ -31,3 +31,9 @@ Status: 生效中（用户确认 2026-12）
 - **E0063 missing field**：给结构体加了字段，但某处用完整字面量构造。加字段后先 `grep -n "StructName {" app/src` 把所有显式字面量补上（`..Default::default()` 的地方不用）。
 - **E0499 cannot borrow `*ui` as mutable more than once**：把 `Element` 绑定到变量，或在一行里 `ui.xxx().bg(ui.theme().muted)`。前者用 `.when(...)` 链式，后者在函数开头 `let t = ui.theme();`。
 - **couldn't read .../locales/...**：vendor `mailx-core` 时漏拷仓库根的 `locales/{en,zh-CN}/{notifications,composeTemplates}.json`。
+
+## 已知缺口
+
+- **`Cargo.lock` 不完整（2026-12-13 发现）**：锁文件里只有 `mailx-core` 的依赖图，`app/` 自己引入的 `cpui` 和 `mailnative` 包都不在里面，说明它还是 `app` 用 cpui 重写之前的状态。因此工作流没有用 `cargo build --locked`——用了会直接因为锁文件过期而失败。
+  - 影响：CI 每次都会重新解析 `cpui = "0.2.1"` 允许的 0.2.x 版本，“钉住版本”这条目前对 UI 栈没有生效。
+  - 修法：本机没有 cargo（`cargo` / `rustup` 都未安装），所以工作流在 `Build` 之后会额外上传一个 `cargo-lock` 产物——那就是 cargo 在 CI 里解析出来的完整锁文件。下载它覆盖仓库根的 `Cargo.lock` 并提交，之后把构建步骤改成 `cargo build --package mailnative --locked`。不要在本地手改锁文件里的依赖版本。

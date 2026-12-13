@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use cpui::{FileDialog, IconName, Ui};
-use mailx_core::{BodyState, EmailDetail};
+use mailx_core::{BodyState, FolderRole};
 
 use crate::app::App;
 use crate::util;
@@ -22,7 +22,9 @@ enum Action {
 
 pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let Some(detail) = app.detail.clone() else {
+    // The open message is moved out for the frame so drawing it does not copy
+    // the headers and the body, and moved back before any action runs.
+    let Some(detail) = app.detail.take() else {
         ui.column()
             .w_fill()
             .h_fill()
@@ -42,7 +44,8 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let mut move_to: Option<String> = None;
     let mut open_url: Option<String> = None;
     let mut open_thread: Option<String> = None;
-    let thread = app.thread.clone();
+    let thread = std::mem::take(&mut app.thread);
+    let paragraphs = std::mem::take(&mut app.paragraphs);
     let summary = &detail.summary;
     let email_id = summary.id.clone();
     let starred = summary.is_starred;
@@ -57,7 +60,6 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
     let when = util::format_when(&summary.received_at);
     let to = join(&detail.to);
     let cc = join(&detail.cc);
-    let paragraphs = body_paragraphs(&detail);
     let body_state = summary.body_state;
     let attachments: Vec<(String, String, String)> = detail
         .attachments
@@ -86,6 +88,12 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
         })
         .map(|folder| (folder.id.clone(), folder.name.clone()))
         .collect();
+    // The engine only archives mail that sits in an inbox; anything else would
+    // come back as `notFound`.
+    let in_inbox = app
+        .folders
+        .iter()
+        .any(|folder| folder.id == summary.folder_id && folder.role == FolderRole::Inbox);
 
     ui.column()
         .w_fill()
@@ -126,7 +134,7 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                         if ui.button("移回收件箱").ghost().small().clicked() {
                             action = Some(Action::Unarchive);
                         }
-                    } else if ui.button("归档").ghost().small().clicked() {
+                    } else if in_inbox && ui.button("归档").ghost().small().clicked() {
                         action = Some(Action::Archive);
                     }
                     let trigger = ui
@@ -285,6 +293,9 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
         });
 
     let id = summary.id.clone();
+    app.detail = Some(detail);
+    app.paragraphs = paragraphs;
+    app.thread = thread;
     match action {
         Some(Action::Reply) => app.start_reply(mailx_core::DraftKind::Reply),
         Some(Action::ReplyAll) => app.start_reply(mailx_core::DraftKind::ReplyAll),
@@ -369,40 +380,4 @@ fn join(addresses: &[mailx_core::MailAddress]) -> String {
         .map(util::address_label)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// Groups the engine's plain-text projection into paragraphs: a blank line
-/// starts a new one, and the hard wraps mail clients insert are joined.
-fn body_paragraphs(detail: &EmailDetail) -> Vec<(bool, String)> {
-    let Some(body) = detail.body.as_ref() else {
-        return Vec::new();
-    };
-    let Some(text) = body.text.as_deref() else {
-        return Vec::new();
-    };
-    let mut paragraphs = Vec::new();
-    let mut current: Vec<&str> = Vec::new();
-    let mut quoted = false;
-    for line in text.split('\n') {
-        let line = line.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            if !current.is_empty() {
-                paragraphs.push((quoted, current.join(" ")));
-                current.clear();
-            }
-            continue;
-        }
-        // A quoted block starts its own paragraph, so the quote bar stays together.
-        let is_quote = line.trim_start().starts_with('>');
-        if !current.is_empty() && is_quote != quoted {
-            paragraphs.push((quoted, current.join(" ")));
-            current.clear();
-        }
-        quoted = is_quote;
-        current.push(line);
-    }
-    if !current.is_empty() {
-        paragraphs.push((quoted, current.join(" ")));
-    }
-    paragraphs
 }
