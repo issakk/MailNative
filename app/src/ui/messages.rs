@@ -187,6 +187,7 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                                 .small()
                                 .icon(IconName::Trash)
                                 .icon_only()
+                                .tooltip("删除草稿")
                                 .clicked()
                             {
                                 delete_draft = Some(id.clone());
@@ -238,7 +239,14 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                                     toggles.push((id.clone(), checked));
                                 }
                                 let label = if starred { "★" } else { "☆" };
-                                if ui.button(label).small().ghost().icon_only().clicked() {
+                                if ui
+                                    .button(label)
+                                    .small()
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip(if starred { "取消星标" } else { "加星标" })
+                                    .clicked()
+                                {
                                     star = Some((id.clone(), !starred));
                                 }
                             });

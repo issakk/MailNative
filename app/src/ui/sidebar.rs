@@ -75,6 +75,7 @@ pub fn render(app: &mut App, ui: &mut Ui<'_>) {
                     .small()
                     .icon(IconName::FolderPlus)
                     .icon_only()
+                    .tooltip("新建文件夹")
                     .clicked()
                 {
                     new_folder = true;

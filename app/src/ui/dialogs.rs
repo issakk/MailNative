@@ -362,6 +362,7 @@ pub fn render_compose(app: &mut App, ui: &mut Ui<'_>) {
                         .small()
                         .icon(IconName::Close)
                         .icon_only()
+                        .tooltip("移除附件")
                         .clicked()
                     {
                         remove = Some(part.id.clone());
@@ -556,6 +557,7 @@ pub fn render_settings(app: &mut App, ui: &mut Ui<'_>) {
                             .ghost()
                             .icon(IconName::Trash)
                             .icon_only()
+                            .tooltip("删除签名")
                             .clicked()
                         {
                             ask_delete = Some(signature.id.clone());
