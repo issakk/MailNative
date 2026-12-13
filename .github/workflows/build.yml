@@ -48,58 +48,63 @@ jobs:
 
       # Debug builds keep the console, so a panic on startup lands in stderr and
       # the process exits with 101 instead of leaving a black window behind.
-      # This runs the exe on the runner, waits for its window and saves a
-      # picture of what it drew, so a screen that never paints fails the job.
+      # This opens the exe on the runner, waits for its window and saves a
+      # picture of what it drew, so a screen that never paints fails here.
       - name: Open the app
         shell: pwsh
         run: |
+          $exe = 'target/debug/mailnative.exe'
           $out = Join-Path $env:RUNNER_TEMP 'mailnative-open'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          $p = Start-Process 'target/debug/mailnative.exe' -PassThru `
+
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;using System.Text;public struct RECT{public int Left,Top,Right,Bottom;}public class W{[DllImport("user32.dll")]public static extern bool EnumWindows(EnumProc cb,IntPtr p);[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);[DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);public delegate bool EnumProc(IntPtr h,IntPtr p);public static IntPtr Largest(uint target){IntPtr best=IntPtr.Zero;long area=0;EnumWindows(delegate(IntPtr h,IntPtr p){uint pid;GetWindowThreadProcessId(h,out pid);if(pid!=target)return true;if(!IsWindowVisible(h))return true;RECT r;if(!GetWindowRect(h,out r))return true;long a=(long)(r.Right-r.Left)*(r.Bottom-r.Top);if(a>area){area=a;best=h;}return true;},IntPtr.Zero);return best;}public static string Title(IntPtr h){StringBuilder sb=new StringBuilder(256);GetWindowText(h,sb,256);return sb.ToString();}}'
+
+          $p = Start-Process $exe -PassThru `
             -RedirectStandardOutput "$out/stdout.txt" `
             -RedirectStandardError "$out/stderr.txt"
 
           # Up to 20s for first-run profile setup, the engine boot and the window.
-          $handle = 0
+          # `MainWindowHandle` is not usable here: it picked a 16x16 helper window
+          # of the process, so the largest visible window wins instead.
+          $handle = [IntPtr]::Zero
           for ($i = 0; $i -lt 80; $i++) {
             Start-Sleep -Milliseconds 250
-            $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-            if (-not $proc) { break }
-            if ($proc.MainWindowHandle -ne 0) { $handle = $proc.MainWindowHandle; break }
+            if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { break }
+            $h = [W]::Largest([uint32]$p.Id)
+            if ($h -eq [IntPtr]::Zero) { continue }
+            $r = New-Object RECT
+            if ([W]::GetWindowRect($h, [ref]$r) -and ($r.Right - $r.Left) -ge 400 -and ($r.Bottom - $r.Top) -ge 300) {
+              $handle = $h
+              break
+            }
           }
 
-          # The caption can lag behind the handle, so it is reported, not required.
-          $title = ''
-          $responding = $false
-          for ($i = 0; $i -lt 20; $i++) {
-            $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-            if (-not $proc) { break }
-            $title = $proc.MainWindowTitle
-            $responding = $proc.Responding
-            if ($title) { break }
-            Start-Sleep -Milliseconds 250
-          }
+          $title = if ($handle -ne [IntPtr]::Zero) { [W]::Title($handle) } else { '' }
+          $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+          $responding = if ($proc) { $proc.Responding } else { $false }
 
           # A picture of the window: the point of this step is a first frame that
           # is actually drawn, not a black rectangle.
           $colours = 'not sampled'
-          if ($handle) {
+          $screenColours = 'not sampled'
+          $size = 'none'
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          if ($handle -ne [IntPtr]::Zero) {
             try {
-              Add-Type -AssemblyName System.Drawing
-              Add-Type -AssemblyName System.Windows.Forms
-              Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public struct RECT{public int Left,Top,Right,Bottom;}public class W{[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);}'
-              [void][W]::SetForegroundWindow([IntPtr]$handle)
-              Start-Sleep -Milliseconds 600
+              [void][W]::SetForegroundWindow($handle)
+              Start-Sleep -Milliseconds 800
               $r = New-Object RECT
-              if ([W]::GetWindowRect([IntPtr]$handle, [ref]$r)) {
-                # The runner's screen can be smaller than the window; capture the overlap.
-                $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              if ([W]::GetWindowRect($handle, [ref]$r)) {
+                # The runner's screen can be smaller than the window: capture the overlap.
                 $left = [Math]::Max($screen.Left, $r.Left)
                 $top = [Math]::Max($screen.Top, $r.Top)
                 $right = [Math]::Min($screen.Right, $r.Right)
                 $bottom = [Math]::Min($screen.Bottom, $r.Bottom)
                 $w = $right - $left
                 $h = $bottom - $top
+                $size = "${w}x${h}"
                 if ($w -gt 0 -and $h -gt 0) {
                   $bmp = New-Object System.Drawing.Bitmap $w, $h
                   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -112,7 +117,20 @@ jobs:
                   }
                   $colours = $seen.Count
                   $bmp.Dispose()
-                  Write-Host "screenshot: $out/window.png ($w x $h)"
+
+                  # The whole screen too: it tells "our window is blank" apart from
+                  # "this session cannot be captured at all".
+                  $full = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+                  $fg = [System.Drawing.Graphics]::FromImage($full)
+                  $fg.CopyFromScreen($screen.Left, $screen.Top, 0, 0, $full.Size)
+                  $fg.Dispose()
+                  $full.Save("$out/screen.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                  $all = New-Object 'System.Collections.Generic.HashSet[int]'
+                  for ($x = 0; $x -lt $screen.Width; $x += 19) {
+                    for ($y = 0; $y -lt $screen.Height; $y += 19) { [void]$all.Add($full.GetPixel($x, $y).ToArgb()) }
+                  }
+                  $screenColours = $all.Count
+                  $full.Dispose()
                 }
               }
             } catch {
@@ -133,7 +151,8 @@ jobs:
             Write-Host '--- stderr ---'
             Write-Host $stderr
           }
-          Write-Host "window: handle=$handle title='$title' responding=$responding colours=$colours exit=$exit"
+          Write-Host "window: title='$title' size=$size responding=$responding exit=$exit"
+          Write-Host "colours: window=$colours screen=$screenColours (sampled every 19px)"
 
           if (-not $alive) {
             Write-Host "::error::the app exited on open (code $exit) - see stderr above"
@@ -143,8 +162,8 @@ jobs:
             Write-Host '::error::the app panicked while opening - see stderr above'
             exit 1
           }
-          if (-not $handle) {
-            Write-Host '::error::no window appeared within 20s'
+          if ($handle -eq [IntPtr]::Zero) {
+            Write-Host '::error::no window of 400x300 or more appeared within 20s'
             exit 1
           }
           if (-not $responding) {
@@ -152,11 +171,14 @@ jobs:
             exit 1
           }
           if ($colours -is [int] -and $colours -le 2) {
-            Write-Host "::error::the window drew a blank frame ($colours distinct colours)"
-            exit 1
+            if ($screenColours -is [int] -and $screenColours -gt 2) {
+              Write-Host "::error::the window drew a blank frame ($colours distinct colours) - see window.png"
+              exit 1
+            }
+            Write-Host '::warning::the window looks blank and so does the screen; see window.png'
           }
 
-      - name: Upload smoke screenshot
+      - name: Upload smoke capture
         if: always()
         uses: actions/upload-artifact@v5
         with:
