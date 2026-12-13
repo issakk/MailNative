@@ -29,17 +29,15 @@ Status: 生效中（用户确认 2026-12）
 
 ## 本机查看 CI
 
-- 本机没有 `cargo` / `rustup` / `gh`（`gh` 已装到 `~/.local/bin/gh`，v2.107.0）。
-- `api.github.com` 直连会被限流（共享出口 IP，60/h），要走代理 `127.0.0.1:17890`。
-- 有 token：`~/.git-credentials` 里就有（`ghp_...`，git 的 store helper）。一次性用法：
+- 本机没有 `cargo` / `rustup`；`gh` 在 `~/.local/bin/gh`（v2.107.0），已用 `~/.git-credentials` 里的 token 长期登录（`~/.config/gh/hosts.yml`，0600）。直接可用，配额 5000/h：
 
   ```sh
-  export https_proxy=http://127.0.0.1:17890
-  export GH_TOKEN=$(sed -n 's|https://[^:]*:\([^@]*\)@github.com|\1|p' ~/.git-credentials)
   gh run list --limit 3
   gh run watch <run-id> --exit-status
   gh run view <run-id> --log
   ```
+
+- 未登录时直连 `api.github.com` 会被共享出口 IP 限流（60/h），那种情况才需要代理 `127.0.0.1:17890`（`export https_proxy=http://127.0.0.1:17890`）；`git push` 直连正常。
 
 ## CI 常见报错与对应做法
 
