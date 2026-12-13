@@ -56,9 +56,12 @@ Status: 生效中（用户确认 2026-12）
 
 ## 开窗自检（2026-12-14）
 
-- `build.yml` 在 Build 之后、上传产物之前有一步 `Open the app`（`pwsh`）：用 `Start-Process` 起 `target/debug/mailnative.exe`，stdout/stderr 重定向到 `%RUNNER_TEMP%\mailnative-open\`，最多等 20s 出现主窗口（`MainWindowHandle`）。
-- 判据：进程自己退出（打印退出码与 stderr）、stderr 里出现 `panicked at`、20s 内没有窗口、窗口不再 `Responding`、窗口截图抽样色数 ≤ 2（空白/黑屏）都算失败。
-- 窗口标题只打进日志、不当判据：`MainWindowTitle` 会滞后于窗口句柄，第一次跑就是被空标题误报成“没开窗”。
-- 截图 `window.png` 与 stdout/stderr 一起作为 `mailnative-open` 产物上传（`if: always()`），失败时也能直接看图。
+- `build.yml` 在 Build 之后、上传产物之前有一步 `Open the app`（`pwsh`）：用 `Start-Process` 起 `target/debug/mailnative.exe`，stdout/stderr 重定向到 `%RUNNER_TEMP%\mailnative-open\`，最多等 20s 出现窗口。
+- 判据：进程自己退出（打印退出码与 stderr）、stderr 里出现 `panicked at`、20s 内没有 ≥400x300 的可见窗口、窗口不再 `Responding`、窗口截图抽样色数 ≤ 2 而整屏有内容（空白/黑屏）都算失败。
+- **不要用 `Get-Process ... MainWindowHandle`**：它挑到的是进程里某个 16x16 的辅助窗口（标题为空），首轮因此误报“没开窗”、截出一张 1 色的 16x16 图。改为 `EnumWindows` + `GetWindowRect` 取该进程面积最大的可见窗口。
+- 窗口标题只打进日志、不当判据（`MainWindowTitle` 同样来自上面那个不可靠的口径）。
+- 截图 `window.png` / `screen.png` 与 stdout/stderr 一起作为 `mailnative-open` 产物上传（`if: always()`），失败时也能直接看图。
+- 实测（run `49133397582`）：`title='MailNative' size=1024x768 responding=True`，抽样 108 色，截图里侧边栏 / 空列表 / 空状态都在。runner 屏幕是 1024x768，比窗口的 1180x760 小，图右边被裁一点属正常。
 - debug 包没加 `windows_subsystem = "windows"`（见 `app/src/main.rs` 的 `cfg_attr`），所以控制台还在，panic 文本能落到 stderr 文件，不用另写日志。
 - 这一步只能证明**首屏**能开；草稿、写信、设置等弹窗要上手点，靠静态 review 盯 `icon_only`。
+- `actions/upload-artifact@v5` 会在日志里报 Node.js 20 弃用警告，不影响构建，等官方版本再说。
