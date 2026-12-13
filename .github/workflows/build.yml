@@ -46,10 +46,10 @@ jobs:
       - name: Build
         run: cargo build --package mailnative --locked
 
-      # Debug builds keep the console, so a panic on startup lands in stderr and
-      # the process exits with 101 instead of leaving a black window behind.
-      # This opens the exe on the runner, waits for its window and saves a
-      # picture of what it drew, so a screen that never paints fails here.
+      # The app has no console (windows subsystem in every profile), so a panic
+      # on startup is caught here through `crash.log` and the exit code instead
+      # of showing up as a window that never painted. This opens the exe on the
+      # runner, waits for its window and saves a picture of what it drew.
       - name: Open the app
         shell: pwsh
         run: |
@@ -151,6 +151,13 @@ jobs:
             Write-Host '--- stderr ---'
             Write-Host $stderr
           }
+          # The app is a windows subsystem binary, so a panic also lands in this
+          # file when no console or redirected stderr is available.
+          $crash = Get-Content (Join-Path $env:APPDATA 'MailNative/crash.log') -Raw -ErrorAction SilentlyContinue
+          if ($crash) {
+            Write-Host '--- crash.log ---'
+            Write-Host $crash
+          }
           Write-Host "window: title='$title' size=$size responding=$responding exit=$exit"
           Write-Host "colours: window=$colours screen=$screenColours (sampled every 19px)"
 
@@ -158,8 +165,8 @@ jobs:
             Write-Host "::error::the app exited on open (code $exit) - see stderr above"
             exit 1
           }
-          if ($stderr -match 'panicked at') {
-            Write-Host '::error::the app panicked while opening - see stderr above'
+          if ($stderr -match 'panicked at' -or $crash -match 'panicked at') {
+            Write-Host '::error::the app panicked while opening - see the log above'
             exit 1
           }
           if ($handle -eq [IntPtr]::Zero) {

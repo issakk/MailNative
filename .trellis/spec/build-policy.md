@@ -62,6 +62,6 @@ Status: 生效中（用户确认 2026-12）
 - 窗口标题只打进日志、不当判据（`MainWindowTitle` 同样来自上面那个不可靠的口径）。
 - 截图 `window.png` / `screen.png` 与 stdout/stderr 一起作为 `mailnative-open` 产物上传（`if: always()`），失败时也能直接看图。
 - 实测（run `49133397582`）：`title='MailNative' size=1024x768 responding=True`，抽样 108 色，截图里侧边栏 / 空列表 / 空状态都在。runner 屏幕是 1024x768，比窗口的 1180x760 小，图右边被裁一点属正常。
-- debug 包没加 `windows_subsystem = "windows"`（见 `app/src/main.rs` 的 `cfg_attr`），所以控制台还在，panic 文本能落到 stderr 文件，不用另写日志。
+- 2026-12-14 起 `app/src/main.rs` 是 `#![cfg_attr(windows, windows_subsystem = "windows")]`：**任何 profile 都没有命令行窗口**（之前 debug 包在窗口后面挂一个黑色控制台）。代价是 panic 没有 stderr 可看，所以加了 `install_panic_log()`：panic 消息 + backtrace 追加到 `%APPDATA%\MailNative\crash.log`；CI 既看 stderr 重定向也看这个文件。
 - 这一步只能证明**首屏**能开；草稿、写信、设置等弹窗要上手点，靠静态 review 盯 `icon_only`。
 - `actions/upload-artifact@v5` 会在日志里报 Node.js 20 弃用警告，不影响构建，等官方版本再说。
