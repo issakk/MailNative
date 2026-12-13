@@ -46,6 +46,65 @@ jobs:
       - name: Build
         run: cargo build --package mailnative --locked
 
+      # Debug builds keep the console, so a panic on startup lands in stderr and
+      # the process exits with 101 instead of leaving a black window behind.
+      # This runs the exe on the runner and fails the job if it dies or never
+      # draws a window.
+      - name: Open the app
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'mailnative-open'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $p = Start-Process 'target/debug/mailnative.exe' -PassThru `
+            -RedirectStandardOutput "$out/stdout.txt" `
+            -RedirectStandardError "$out/stderr.txt"
+
+          # Up to 15s for first-run profile setup, the engine boot and a first frame.
+          $title = ''
+          $responding = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Milliseconds 250
+            $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+            if (-not $proc) { break }
+            if ($proc.MainWindowHandle -ne 0) {
+              $title = $proc.MainWindowTitle
+              $responding = $proc.Responding
+              break
+            }
+          }
+
+          $alive = [bool](Get-Process -Id $p.Id -ErrorAction SilentlyContinue)
+          $stderr = Get-Content "$out/stderr.txt" -Raw -ErrorAction SilentlyContinue
+          $exit = 'still running'
+          if (-not $alive) {
+            $p.Refresh()
+            $exit = $p.ExitCode
+          }
+          if ($alive) { Stop-Process -Id $p.Id -Force }
+
+          if ($stderr) {
+            Write-Host '--- stderr ---'
+            Write-Host $stderr
+          }
+          Write-Host "window title: '$title', responding: $responding, exit: $exit"
+
+          if (-not $alive) {
+            Write-Host "::error::the app exited on open (code $exit) - see stderr above"
+            exit 1
+          }
+          if ($stderr -match 'panicked at') {
+            Write-Host '::error::the app panicked while opening - see stderr above'
+            exit 1
+          }
+          if (-not $title) {
+            Write-Host '::error::no window appeared within 15s'
+            exit 1
+          }
+          if (-not $responding) {
+            Write-Host '::error::the window stopped pumping messages within 15s'
+            exit 1
+          }
+
       - name: Upload executable
         uses: actions/upload-artifact@v5
         with:

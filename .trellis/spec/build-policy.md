@@ -41,6 +41,8 @@ Status: 生效中（用户确认 2026-12）
 
 ## CI 常见报错与对应做法
 
+- **开屏黑屏 / `an icon-only button needs a tooltip`**：`cpui` 的 `Button`、`toggle`、`segmented` 在 debug 构建下断言「icon-only 必须有 tooltip」，而 CI 产出的就是 debug 包，所以断言在用户机器上照样 panic（进程退出码 101，窗口只剩黑的）。凡是 `.icon_only()` 的调用，同一条链上必须跟 `.tooltip("...")`（或 `.action(...)`，它会拿动作文字当 tooltip）。
+
 - **E0063 missing field**：给结构体加了字段，但某处用完整字面量构造。加字段后先 `grep -n "StructName {" app/src` 把所有显式字面量补上（`..Default::default()` 的地方不用）。
 - **E0499 cannot borrow `*ui` as mutable more than once**：把 `Element` 绑定到变量，或在一行里 `ui.xxx().bg(ui.theme().muted)`。前者用 `.when(...)` 链式，后者在函数开头 `let t = ui.theme();`。
 - **couldn't read .../locales/...**：vendor `mailx-core` 时漏拷仓库根的 `locales/{en,zh-CN}/{notifications,composeTemplates}.json`。
@@ -51,3 +53,10 @@ Status: 生效中（用户确认 2026-12）
 - 2026-12-13 从 CI 产物 `cargo-lock`（`windows-latest` 上 `cargo build` 解析出的完整锁文件）取回并提交，构建步骤改成 `cargo build --package mailnative --locked`，上传锁文件的临时步骤已删除。
 - 新锁文件 685 个包（旧的 835，多出来的是上游其它成员的 tauri/gtk/axum 依赖），`cpui 0.2.1` 与 `mailnative 0.1.0` 都在里面。
 - 本机没有 cargo，以后要更新依赖仍靠一次 CI 运行产出锁文件，不要手改锁文件里的依赖版本。
+
+## 开窗自检（2026-12-14）
+
+- `build.yml` 在 Build 之后、上传产物之前有一步 `Open the app`（`pwsh`）：用 `Start-Process` 起 `target/debug/mailnative.exe`，stdout/stderr 重定向到 `%RUNNER_TEMP%\mailnative-open\`，最多等 15s 出现窗口。
+- 失败条件：进程自己退出（打印退出码与 stderr）、stderr 里出现 `panicked at`、15s 内没有窗口标题、窗口不再 `Responding`（消息循环卡死）。
+- debug 包没加 `windows_subsystem = "windows"`（见 `app/src/main.rs` 的 `cfg_attr`），所以控制台还在，panic 文本能落到 stderr 文件，不用另写日志。
+- 这一步只能证明**首屏**能开；草稿、写信、设置等弹窗要上手点，靠静态 review 盯 `icon_only`。
