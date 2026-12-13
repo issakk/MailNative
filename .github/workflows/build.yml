@@ -29,7 +29,7 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # The toolchain comes from rust-toolchain.toml and is installed by rustup
       # on first use.
@@ -44,21 +44,10 @@ jobs:
           shared-key: windows-mailnative
 
       - name: Build
-        run: cargo build --package mailnative
-
-      # The committed Cargo.lock still predates the CPUI frontend, so cargo
-      # resolves and rewrites it during the build. Upload the result: committing
-      # it once pins the UI stack, and only then can the build step use
-      # `--locked`.
-      - name: Resolved lockfile
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock
-          path: Cargo.lock
-          if-no-files-found: ignore
+        run: cargo build --package mailnative --locked
 
       - name: Upload executable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: mailnative-windows-x64
           path: target/debug/mailnative.exe
