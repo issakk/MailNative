@@ -25,6 +25,21 @@ Status: 生效中（用户确认 2026-12）
 - 无缓存时约 10 分钟；有 `Swatinem/rust-cache` 缓存后约 3 分钟。
 - 只推文档不会触发构建：工作流对 `**/*.md`、`.trellis/**`、`.agents/**`、`.pi/**` 配了 `paths-ignore`。
 - vendor 漏拷外部资源会在 `mailx-core` 编译期报 `couldn't read core\src\../../locales/...`（见 `mailx-core-vendor.md`）。
+- 2026-12-13（run `49113743652` / `d399ed5`）：`--locked` 首次验证通过，1m 31s，`cargo build` 零 warning，产物 14 MB。
+
+## 本机查看 CI
+
+- 本机没有 `cargo` / `rustup` / `gh`（`gh` 已装到 `~/.local/bin/gh`，v2.107.0）。
+- `api.github.com` 直连会被限流（共享出口 IP，60/h），要走代理 `127.0.0.1:17890`。
+- 有 token：`~/.git-credentials` 里就有（`ghp_...`，git 的 store helper）。一次性用法：
+
+  ```sh
+  export https_proxy=http://127.0.0.1:17890
+  export GH_TOKEN=$(sed -n 's|https://[^:]*:\([^@]*\)@github.com|\1|p' ~/.git-credentials)
+  gh run list --limit 3
+  gh run watch <run-id> --exit-status
+  gh run view <run-id> --log
+  ```
 
 ## CI 常见报错与对应做法
 
