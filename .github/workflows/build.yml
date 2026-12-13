@@ -48,8 +48,8 @@ jobs:
 
       # Debug builds keep the console, so a panic on startup lands in stderr and
       # the process exits with 101 instead of leaving a black window behind.
-      # This runs the exe on the runner and fails the job if it dies or never
-      # draws a window.
+      # This runs the exe on the runner, waits for its window and saves a
+      # picture of what it drew, so a screen that never paints fails the job.
       - name: Open the app
         shell: pwsh
         run: |
@@ -59,17 +59,64 @@ jobs:
             -RedirectStandardOutput "$out/stdout.txt" `
             -RedirectStandardError "$out/stderr.txt"
 
-          # Up to 15s for first-run profile setup, the engine boot and a first frame.
-          $title = ''
-          $responding = $false
-          for ($i = 0; $i -lt 60; $i++) {
+          # Up to 20s for first-run profile setup, the engine boot and the window.
+          $handle = 0
+          for ($i = 0; $i -lt 80; $i++) {
             Start-Sleep -Milliseconds 250
             $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
             if (-not $proc) { break }
-            if ($proc.MainWindowHandle -ne 0) {
-              $title = $proc.MainWindowTitle
-              $responding = $proc.Responding
-              break
+            if ($proc.MainWindowHandle -ne 0) { $handle = $proc.MainWindowHandle; break }
+          }
+
+          # The caption can lag behind the handle, so it is reported, not required.
+          $title = ''
+          $responding = $false
+          for ($i = 0; $i -lt 20; $i++) {
+            $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+            if (-not $proc) { break }
+            $title = $proc.MainWindowTitle
+            $responding = $proc.Responding
+            if ($title) { break }
+            Start-Sleep -Milliseconds 250
+          }
+
+          # A picture of the window: the point of this step is a first frame that
+          # is actually drawn, not a black rectangle.
+          $colours = 'not sampled'
+          if ($handle) {
+            try {
+              Add-Type -AssemblyName System.Drawing
+              Add-Type -AssemblyName System.Windows.Forms
+              Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public struct RECT{public int Left,Top,Right,Bottom;}public class W{[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);}'
+              [void][W]::SetForegroundWindow([IntPtr]$handle)
+              Start-Sleep -Milliseconds 600
+              $r = New-Object RECT
+              if ([W]::GetWindowRect([IntPtr]$handle, [ref]$r)) {
+                # The runner's screen can be smaller than the window; capture the overlap.
+                $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $left = [Math]::Max($screen.Left, $r.Left)
+                $top = [Math]::Max($screen.Top, $r.Top)
+                $right = [Math]::Min($screen.Right, $r.Right)
+                $bottom = [Math]::Min($screen.Bottom, $r.Bottom)
+                $w = $right - $left
+                $h = $bottom - $top
+                if ($w -gt 0 -and $h -gt 0) {
+                  $bmp = New-Object System.Drawing.Bitmap $w, $h
+                  $g = [System.Drawing.Graphics]::FromImage($bmp)
+                  $g.CopyFromScreen($left, $top, 0, 0, $bmp.Size)
+                  $g.Dispose()
+                  $bmp.Save("$out/window.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                  $seen = New-Object 'System.Collections.Generic.HashSet[int]'
+                  for ($x = 0; $x -lt $w; $x += 19) {
+                    for ($y = 0; $y -lt $h; $y += 19) { [void]$seen.Add($bmp.GetPixel($x, $y).ToArgb()) }
+                  }
+                  $colours = $seen.Count
+                  $bmp.Dispose()
+                  Write-Host "screenshot: $out/window.png ($w x $h)"
+                }
+              }
+            } catch {
+              Write-Host "::warning::could not capture the window: $_"
             }
           }
 
@@ -86,7 +133,7 @@ jobs:
             Write-Host '--- stderr ---'
             Write-Host $stderr
           }
-          Write-Host "window title: '$title', responding: $responding, exit: $exit"
+          Write-Host "window: handle=$handle title='$title' responding=$responding colours=$colours exit=$exit"
 
           if (-not $alive) {
             Write-Host "::error::the app exited on open (code $exit) - see stderr above"
@@ -96,14 +143,26 @@ jobs:
             Write-Host '::error::the app panicked while opening - see stderr above'
             exit 1
           }
-          if (-not $title) {
-            Write-Host '::error::no window appeared within 15s'
+          if (-not $handle) {
+            Write-Host '::error::no window appeared within 20s'
             exit 1
           }
           if (-not $responding) {
-            Write-Host '::error::the window stopped pumping messages within 15s'
+            Write-Host '::error::the window stopped pumping messages'
             exit 1
           }
+          if ($colours -is [int] -and $colours -le 2) {
+            Write-Host "::error::the window drew a blank frame ($colours distinct colours)"
+            exit 1
+          }
+
+      - name: Upload smoke screenshot
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: mailnative-open
+          path: ${{ runner.temp }}/mailnative-open
+          if-no-files-found: ignore
 
       - name: Upload executable
         uses: actions/upload-artifact@v5

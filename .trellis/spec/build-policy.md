@@ -56,7 +56,9 @@ Status: 生效中（用户确认 2026-12）
 
 ## 开窗自检（2026-12-14）
 
-- `build.yml` 在 Build 之后、上传产物之前有一步 `Open the app`（`pwsh`）：用 `Start-Process` 起 `target/debug/mailnative.exe`，stdout/stderr 重定向到 `%RUNNER_TEMP%\mailnative-open\`，最多等 15s 出现窗口。
-- 失败条件：进程自己退出（打印退出码与 stderr）、stderr 里出现 `panicked at`、15s 内没有窗口标题、窗口不再 `Responding`（消息循环卡死）。
+- `build.yml` 在 Build 之后、上传产物之前有一步 `Open the app`（`pwsh`）：用 `Start-Process` 起 `target/debug/mailnative.exe`，stdout/stderr 重定向到 `%RUNNER_TEMP%\mailnative-open\`，最多等 20s 出现主窗口（`MainWindowHandle`）。
+- 判据：进程自己退出（打印退出码与 stderr）、stderr 里出现 `panicked at`、20s 内没有窗口、窗口不再 `Responding`、窗口截图抽样色数 ≤ 2（空白/黑屏）都算失败。
+- 窗口标题只打进日志、不当判据：`MainWindowTitle` 会滞后于窗口句柄，第一次跑就是被空标题误报成“没开窗”。
+- 截图 `window.png` 与 stdout/stderr 一起作为 `mailnative-open` 产物上传（`if: always()`），失败时也能直接看图。
 - debug 包没加 `windows_subsystem = "windows"`（见 `app/src/main.rs` 的 `cfg_attr`），所以控制台还在，panic 文本能落到 stderr 文件，不用另写日志。
 - 这一步只能证明**首屏**能开；草稿、写信、设置等弹窗要上手点，靠静态 review 盯 `icon_only`。
